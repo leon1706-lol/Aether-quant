@@ -219,6 +219,91 @@ def daily_rank(frame: pd.DataFrame, values: np.ndarray) -> pd.Series:
     return pd.Series(values, index=frame.index).groupby(frame["date"]).rank(pct=True)
 
 
+REGIME_COLUMNS = {"trend_regime": ("regime_trend_bullish", "regime_trend_bearish", "regime_trend_sideways"),
+                  "volatility_regime": ("regime_volatility_low", "regime_volatility_normal", "regime_volatility_high"),
+                  "risk_regime": ("regime_risk_on", "regime_risk_off", "regime_risk_neutral")}
+REGIME_LABELS = {"regime_trend_bullish": "bullish", "regime_trend_bearish": "bearish", "regime_trend_sideways": "sideways",
+                 "regime_volatility_low": "low_volatility", "regime_volatility_normal": "normal_volatility", "regime_volatility_high": "high_volatility",
+                 "regime_risk_on": "risk_on", "regime_risk_off": "risk_off", "regime_risk_neutral": "risk_neutral"}
+
+
+def regime_of(row: Mapping[str, Any]) -> dict[str, str]:
+    """A dataset row's regime labels from its one-hot inputs ("unknown" when none is set)."""
+    regime = {}
+    for key, columns in REGIME_COLUMNS.items():
+        hot = [column for column in columns if float(row.get(column, 0.0) or 0.0) > 0.5]
+        regime[key] = REGIME_LABELS[hot[0]] if hot else "unknown"
+    return regime
+
+
+def gate_weight_rows(frame: pd.DataFrame, expert_metrics: Mapping[str, Any], *, excluded: Iterable[str] = ()) -> np.ndarray:
+    """The hand-written gate's weight of each expert (columns `moe.gating.EXPERT_NAMES`) on every row of `frame`, from the row's regime
+    one-hots through `moe.gating.build_gating_decision` with every expert present; computed once per regime combination."""
+    from moe.gating import EXPERT_NAMES, build_gating_decision
+
+    excluded = tuple(excluded)
+    present = dict.fromkeys(EXPERT_NAMES, 0.5)
+    cache: dict[tuple, list[float]] = {}
+    weights = np.zeros((len(frame), len(EXPERT_NAMES)))
+    columns = [column for column in (name for names in REGIME_COLUMNS.values() for name in names) if column in frame.columns]
+    for index, row in enumerate(frame[columns].to_dict("records")):
+        regime = regime_of(row)
+        key = tuple(sorted(regime.items()))
+        if key not in cache:
+            decision = build_gating_decision(regime, dict(expert_metrics), present, excluded_experts=excluded)
+            by_name = {weight.expert: weight.weight for weight in decision.weights}
+            cache[key] = [float(by_name.get(name, 0.0)) for name in EXPERT_NAMES]
+        weights[index] = cache[key]
+    return weights
+
+
+def legacy_moe_table(
+    dataset: pd.DataFrame, expert_exports: Mapping[str, Mapping[str, Any] | None], expert_metrics: Mapping[str, Any], *, start: str, end: str,
+    feature_names: Sequence[str], universe: Iterable[str] | None = None, excluded: Iterable[str] = (), chunk_rows: int = 20_000,
+) -> pd.DataFrame:
+    """R-MOE1's ml_m1 (V6.7.2): on every row of [start, end] the regime experts' up-probabilities (each export's `model_weights.json`,
+    run as main.py runs them, `run_exported_models_across_symbols`) blended by main.py's own gate call without the baseline
+    (`moe.gating.build_gating_decision`'s `expert_probability_up`); NaN where no expert counts. `feature_names` is the full input order a
+    model without its own input list reads. Columns date, ticker, score."""
+    from inference.exported_model import export_input_names, run_exported_models_across_symbols
+    from moe.gating import EXPERT_NAMES, build_gating_decision
+
+    frame = dataset.copy()
+    frame["date"] = frame["date"].astype(str).str[:10]
+    if universe is not None:
+        frame = frame[frame["ticker"].isin(set(universe))]
+    frame = frame[(frame["date"] >= start) & (frame["date"] <= end)].sort_values(["date", "ticker"]).reset_index(drop=True)
+    exports = [expert_exports.get(name) for name in EXPERT_NAMES]
+    inputs = {name: export_input_names(export, list(feature_names)) for name, export in zip(EXPERT_NAMES, exports, strict=True) if export}
+    if len({tuple(columns) for columns in inputs.values()}) > 1:
+        raise ValueError("the experts read different inputs: the batched live call needs one input row for all of them")
+    order = next(iter(inputs.values()), list(feature_names))
+    probabilities = np.full((len(frame), len(EXPERT_NAMES)), np.nan)
+    values = frame[order].to_numpy(dtype=float) if len(frame) else np.zeros((0, len(order)))
+    for begin in range(0, len(frame), chunk_rows):
+        rows = values[begin:begin + chunk_rows].tolist()
+        for offset, result in enumerate(run_exported_models_across_symbols(exports, rows)):
+            probabilities[begin + offset] = [np.nan if value is None else float(value) for value in result]
+    columns = [column for column in (name for names in REGIME_COLUMNS.values() for name in names) if column in frame.columns]
+    metrics, excluded = dict(expert_metrics), tuple(excluded)
+    score = np.full(len(frame), np.nan)
+    for index, row in enumerate(frame[columns].to_dict("records")):
+        present = {name: (float(value) if np.isfinite(value) else None) for name, value in zip(EXPERT_NAMES, probabilities[index], strict=True)}
+        blended = build_gating_decision(regime_of(row), metrics, present, excluded_experts=excluded).expert_probability_up
+        score[index] = np.nan if blended is None else blended
+    return pd.DataFrame({"date": frame["date"], "ticker": frame["ticker"], "score": score})
+
+
+def combined_table(first: pd.DataFrame, second: pd.DataFrame) -> pd.DataFrame:
+    """R-MOE1's ml_x1: on the (date, ticker) rows both long score tables hold with a finite score, the mean of the date's percentile
+    ranks of the two scores (`stack_round.table_scores`, the way ml_a1 combines its two heads)."""
+    from evaluation.stack_round import table_scores
+
+    merged = first.dropna(subset=["score"]).merge(second.dropna(subset=["score"]), on=["date", "ticker"], suffixes=("_a", "_b"))
+    score = table_scores(merged, ["score_a", "score_b"])
+    return pd.DataFrame({"date": merged["date"], "ticker": merged["ticker"], "score": score}).sort_values(["date", "ticker"]).reset_index(drop=True)
+
+
 def installed_score_tables(
     dataset: pd.DataFrame, exports: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]], *, start: str, end: str,
     sequence_window: int = 30, universe: Iterable[str] | None = None, predictor: Callable[..., Mapping[str, np.ndarray]] | None = None,

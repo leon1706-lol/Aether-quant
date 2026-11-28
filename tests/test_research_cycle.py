@@ -74,6 +74,16 @@ def test_the_low_stack_plan_passes_the_profile_to_every_trainer():
     assert "--log-peak-memory" not in commands["walk_forward"] and "--log-peak-memory" not in commands["dataset"]
 
 
+def test_a_config_overlay_reaches_every_trainer_and_the_walk_forward():
+    """V6.7.2 (F6): the run's merged config is passed to each stage that trains or builds the dataset."""
+    from evaluation.research_cycle import stack_plan
+
+    commands = dict(stack_plan({}, run_id="r1", python="py", config_path="ml/cycle/retrain_r1/config.json"))
+    for stage in ("dataset", "multitask", "sequence", "gating", "walk_forward"):
+        assert commands[stage][commands[stage].index("--config-path") + 1] == "ml/cycle/retrain_r1/config.json", stage
+    assert "--config-path" not in dict(stack_plan({}, run_id="r1"))["sequence"]
+
+
 def test_this_machines_memory_reads_as_a_number():
     total = total_memory_bytes()
     assert total is None or total > GIB // 2

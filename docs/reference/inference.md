@@ -14,3 +14,4 @@ The numpy forward pass over the JSON-exported networks (no torch).
         - run_exported_sequence_multitask_model
         - select_model_inputs
         - select_sequence_inputs
+        - uses_extended_ops

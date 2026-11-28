@@ -43,6 +43,19 @@ python train.py --walk-forward --include-multitask --include-sequence --memory-p
 - `aq train` works the same way: every mode but `--init-only` records `ml/cycle/train_<id>/` when it starts, and `aq train --resume` continues it with its own settings. A walk-forward continues at its next window and reuses a window's dataset and baseline when they were written completely; the sequence trainer continues from its last epoch.
 - `aq train --list-runs` (or `aq cycle retrain --list-runs`) shows every run, its finished steps, and whether it can be resumed, so you never need to look up a run id.
 
+## Many runs, one after another
+
+A list of long runs (a sweep, a set of seeds, a retrain after a screen) can be queued once and left to finish:
+
+```bash
+aq queue add night -- aq cycle retrain --host local --procedure stack --memory-profile low
+aq lab train m1 --seeds 1,2,3 --queue night        # --queue NAME queues a training command instead of running it
+aq queue run night --detach                         # one run at a time, in the background; it outlives the shell
+aq queue status night                               # done, running, waiting, failed
+```
+
+The queue runs one job at a time, so two trainers never share the memory. A failed run is retried once and then marked failed, and the queue moves on. A stopped queue continues where it was when started again: finished runs are skipped, and the run it was in starts over, from its own checkpoint where the trainer keeps one. `aq queue retry night` puts failed runs back in the queue.
+
 ## The proof in CI
 
 The `lowmem-proof` CI job builds a synthetic dataset the size of the real one (280,000 rows by 254 columns) and trains the multitask and sequence stages on it under the low profile. It fails if either stage's peak memory passes 2.6 GB (`scripts/lowmem_proof.py`).

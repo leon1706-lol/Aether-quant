@@ -115,6 +115,18 @@ def test_retrain_forwards_the_memory_profile_the_ram_floor_the_score_end_and_the
     assert aq_cli._cycle_retrain(argparse.Namespace(host="local", estimate=True)) == 0 and commands[-1][-1] == "--estimate"
 
 
+def test_retrain_forwards_the_run_id_the_overlay_and_verify(dirs, monkeypatch):
+    """V6.7.2: `--run-id` and `--config-overlay` reach the script, `--verify RUN_ID` asks it and stops, and the estimate reads the overlay."""
+    commands = []
+    monkeypatch.setattr(aq_cli.subprocess, "run", lambda command, **kwargs: commands.append(command) or argparse.Namespace(returncode=0))
+    args = argparse.Namespace(host="local", procedure="stack", smoke=False, dry_run=False, if_due=False, ledger_file=None, memory_profile="low", min_ram_gb=None,
+                              score_end=None, estimate=False, run_id="v672_g0008", config_overlay="ml/evaluation/v672/winner_overlay.json")
+    assert aq_cli._cycle_retrain(args) == 0
+    assert commands[-1][-4:] == ["--run-id", "v672_g0008", "--config-overlay", "ml/evaluation/v672/winner_overlay.json"]
+    assert aq_cli._cycle_retrain(argparse.Namespace(host=None, estimate=True, config_overlay="o.json")) == 0 and commands[-1][-3:] == ["--estimate", "--config-overlay", "o.json"]
+    assert aq_cli._cycle_retrain(argparse.Namespace(host=None, estimate=False, list_runs=False, verify="v672_g0008")) == 0 and commands[-1][-2:] == ["--verify", "v672_g0008"]
+
+
 def test_retrain_resume_needs_no_other_flag_and_a_plain_run_needs_a_host(dirs, monkeypatch, capsys):
     """V6.6.10: `aq cycle retrain --resume [RUN_ID]` hands the run folder's own settings back to the script."""
     commands = []

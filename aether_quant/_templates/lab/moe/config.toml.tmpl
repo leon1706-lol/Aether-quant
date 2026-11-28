@@ -1,0 +1,22 @@
+# {name} (moe template). Values here override lab.toml; aq lab train {name} --set model.experts=8 overrides both for one run.
+[model]
+template = "moe"
+hidden = [64, 64]
+dropout = 0.1
+experts = 4                  # linear experts per rank head, mixed by a learned gate
+residual = false
+balance_weight = 0.01        # the load-balance term: 1 when every expert gets the same mean weight
+
+[data]
+features = "all"             # or a list: ["ret_20", "vol_20"]
+target = "target_rank_20d"
+
+[train]
+loss = "soft_spearman"   # mse, soft_spearman, listnet, ic_pearson, ls_sharpe, class_balanced, cost_aware
+optimizer = "adamw"      # adam, adamw, radam, radam_lookahead, sam_adamw
+swa = "around_best"      # none, or average the epochs around the best one (kept only if its validation IC is at least the best's)
+epochs = 30
+batch_dates = 16
+lr = 0.001
+patience = 5
+seeds = [7]

@@ -1032,6 +1032,120 @@ def codespaces() -> list[dict] | None:
     return _gh_json(["codespace", "list", "--json", "name,displayName,state,lastUsedAt,repository"])
 
 
+# ---------------------------------------------------------------------------
+# queue: long runs one after another (V6.7.2)
+# ---------------------------------------------------------------------------
+
+QUEUE_ROOT = ROOT_DIR / "ml" / "queue"
+
+
+def queue_folder(name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}", name or ""):
+        raise ValueError(f"a queue name is letters, digits, '_', '-' or '.', not {name!r}")
+    return QUEUE_ROOT / name
+
+
+def _render_queue(data: dict) -> str:
+    counts = data["counts"]
+    lines = [f"queue {data['name']}: {counts['done']} done, {counts['running']} running, {counts['waiting']} waiting, {counts['failed']} failed"
+             + (f" (runner pid {data['runner_pid']})" if data.get("runner_pid") else "")]
+    lines += [f"  {run['id']} {run['status']:<8} attempts {run['attempts']} exit {run['exit']}  {run['label']}" for run in data["runs"]]
+    return "\n".join(lines)
+
+
+def queue_from_argv(name: str, argv: Sequence[str], *, python: str = sys.executable) -> int:
+    """`--queue NAME` on a training command: the same `aq` command, without the flag, appended to queue NAME instead of run now."""
+    from retraining import run_queue
+
+    rest, skip = [], False
+    for token in argv:
+        if skip:
+            skip = False
+        elif token == "--queue":
+            skip = True
+        elif not token.startswith("--queue="):
+            rest.append(token)
+    try:
+        folder = queue_folder(name)
+    except ValueError as exc:
+        print(f"aq: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    run = run_queue.add(folder, [[python, "-m", "aq_cli", *rest]], labels=["aq " + " ".join(rest)])[0]
+    print(f"queued {run['id']} in {name}: {run['label']} (start it with: aq queue run {name} --detach)")
+    return EXIT_OK
+
+
+def cmd_queue(args: argparse.Namespace) -> int:
+    from retraining import run_queue
+
+    command = args.queue_command
+    if command == "status" and not args.name:
+        queues = [run_queue.summary(run_queue.load(folder)) | {"runner_pid": run_queue.runner_pid(folder)}
+                  for folder in sorted(QUEUE_ROOT.glob("*")) if (folder / run_queue.QUEUE_FILE).exists()] if QUEUE_ROOT.is_dir() else []
+        emit(queues, args.json, lambda rows: "\n".join(_render_queue(row).splitlines()[0] for row in rows) or "no queues (aq queue add NAME -- COMMAND)")
+        return EXIT_OK
+    try:
+        folder = queue_folder(args.name)
+    except ValueError as exc:
+        print(f"aq: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if command == "add":
+        commands = run_queue.read_commands(Path(args.from_file)) if args.from_file else []
+        tail = list(args.run_command or [])
+        if tail:
+            commands.append(tail)
+        if not commands:
+            print("aq: name a command after --, or a file of commands with --from", file=sys.stderr)
+            return EXIT_USAGE
+        if args.dry_run:
+            emit({"queue": args.name, "would_add": commands}, args.json, lambda data: "\n".join(f"would queue: {' '.join(item)}" for item in data["would_add"]))
+            return EXIT_OK
+        added = run_queue.add(folder, commands, labels=[args.label] * len(commands) if args.label else None)
+        emit({"queue": args.name, "added": added}, args.json, lambda data: "\n".join(f"queued {run['id']}: {' '.join(run['command'])}" for run in data["added"]))
+        return EXIT_OK
+    if not (folder / run_queue.QUEUE_FILE).exists():
+        print(f"aq: no queue {args.name} (aq queue add {args.name} -- COMMAND)", file=sys.stderr)
+        return EXIT_FAIL
+    if command == "status":
+        data = run_queue.summary(run_queue.load(folder)) | {"runner_pid": run_queue.runner_pid(folder)}
+        emit(data, args.json, _render_queue)
+        return EXIT_OK
+    pid = run_queue.runner_pid(folder)
+    if command == "run":
+        if pid is not None:
+            print(f"aq: queue {args.name} already has a runner (pid {pid}); aq queue status {args.name}", file=sys.stderr)
+            return EXIT_FAIL
+        waiting = run_queue.summary(run_queue.load(folder))["counts"]
+        if args.dry_run:
+            print(f"would run queue {args.name}: {waiting['waiting'] + waiting['running']} runs left, one at a time, retries {args.retries}" + (", detached" if args.detach else ""))
+            return EXIT_OK
+        if args.detach:
+            started = run_queue.start_detached(folder, retries=args.retries, cwd=ROOT_DIR)
+            print(f"queue {args.name} runs detached (pid {started}); its log: {folder / 'runner.log'}; aq queue status {args.name}")
+            return EXIT_OK
+        result = run_queue.run_queue(folder, retries=args.retries, cwd=ROOT_DIR)
+        return EXIT_OK if result["counts"]["failed"] == 0 else EXIT_FAIL
+    if command == "retry":
+        queue = run_queue.load(folder)
+        ids = run_queue.retry(queue, args.run_id)
+        if args.dry_run:
+            print(f"would put back {', '.join(ids) or 'nothing'}")
+            return EXIT_OK
+        run_queue.save(folder, queue)
+        print(f"waiting again: {', '.join(ids) or 'nothing (no failed run)'}")
+        return EXIT_OK
+    if pid is not None:
+        print(f"aq: queue {args.name} has a runner (pid {pid}); stop it before removing the queue", file=sys.stderr)
+        return EXIT_FAIL
+    if args.dry_run:
+        print(f"would delete {folder}")
+        return EXIT_OK
+    if not confirm(f"delete queue {args.name} and its logs?", assume_yes=args.yes):
+        return EXIT_FAIL
+    shutil.rmtree(folder)
+    print(f"deleted {folder}")
+    return EXIT_OK
+
 def cmd_codespace(args: argparse.Namespace) -> int:
     if not shutil.which("gh"):
         print("aq codespace: needs the GitHub CLI (gh) logged in", file=sys.stderr)
@@ -1486,11 +1600,17 @@ def phase_checks(version: str, root: Path = ROOT_DIR) -> list[dict]:
              "blocks=docs_facts.compute_blocks()); print(len(r['changed'])); sys.exit(1 if r['changed'] else 0)")
     code, out = run_capture([sys.executable, "-c", probe], cwd=root, timeout=600)
     checks.append(_check("doc facts", "ok" if code == 0 else "fail", "current" if code == 0 else f"{out.strip()} stale", "aq docs sync"))
+    pin = root / "ml" / "evaluation" / "readme_lean_run.json"
+    since = str(json.loads(pin.read_text(encoding="utf-8")).get("run") or "")[:10] if pin.exists() else ""
     for script, label, args in (("scorecard_pins.py", "scorecard pins", ()), ("library_gate.py", "library gate", ()), ("formal_inventory.py", "formal inventory", ()),
-                                ("readme_freshness.py", "README freshness", ())):
-        if (root / "scripts" / script).exists():
-            ok, detail = _script_ok(script, *args, root=root)
-            checks.append(_check(label, "ok" if ok else "fail", detail, f"python scripts/{script}"))
+                                ("readme_freshness.py", "README freshness", ("--since", since))):
+        if not (root / "scripts" / script).exists():
+            continue
+        if script == "readme_freshness.py" and not since:
+            checks.append(_check(label, "manual", "no pinned Lean run in ml/evaluation/readme_lean_run.json", "python scripts/readme_freshness.py --since <the pin's date>"))
+            continue
+        ok, detail = _script_ok(script, *args, root=root)
+        checks.append(_check(label, "ok" if ok else "fail", detail, f"python scripts/{script} {' '.join(args)}".strip()))
     report = root / "coverage-report" / "coverage.json"
     if report.exists():
         summary = coverage_summary(json.loads(report.read_text(encoding="utf-8")), json_mtime=report.stat().st_mtime, root=root)
@@ -1771,6 +1891,37 @@ def register(subparsers) -> None:
     add_dry_run_flag(delete)
     add_yes_flag(delete)
     space.set_defaults(func=cmd_codespace)
+
+    queue = _parser(subparsers, "queue", "Long runs one after another until the list is done: add commands, run them detached, see where they are",
+                    "aq queue add screen -- aq train --walk-forward --memory-profile low", "aq queue run screen --detach", "aq queue status screen",
+                    "aq train --candidate --version-id v1 --queue night")
+    queue_sub = queue.add_subparsers(dest="queue_command", required=True, parser_class=type(queue))
+    queue_add = _parser(queue_sub, "add", "Append commands to a queue (after --, or one per line of a file with --from)",
+                        "aq queue add night -- aq cycle retrain --host local --procedure stack --memory-profile low", "aq queue add night --from runs.txt")
+    queue_add.add_argument("name", help="The queue (a folder under ml/queue/)")
+    queue_add.add_argument("--from", dest="from_file", default=None, metavar="FILE", help="A file of commands, one per line (# comments)")
+    queue_add.add_argument("--label", default=None, help="A label for the added runs")
+    queue_add.add_argument("run_command", nargs="*", help="The command, after --")
+    add_dry_run_flag(queue_add)
+    add_json_flag(queue_add)
+    queue_run = _parser(queue_sub, "run", "Work the queue to its end, one run at a time (a failure is retried, then recorded, and the queue goes on)",
+                        "aq queue run night --detach", "aq queue run night --retries 0")
+    queue_run.add_argument("name")
+    queue_run.add_argument("--detach", action="store_true", help="Start the runner in the background; it outlives this shell (its log: ml/queue/NAME/runner.log)")
+    queue_run.add_argument("--retries", type=int, default=1, help="Retries of a failed run before it is recorded as failed (default 1)")
+    add_dry_run_flag(queue_run)
+    queue_status = _parser(queue_sub, "status", "Each run's state (done, running, waiting, failed); every queue without a name", "aq queue status night --json")
+    queue_status.add_argument("name", nargs="?", default=None)
+    add_json_flag(queue_status)
+    queue_retry = _parser(queue_sub, "retry", "Put failed runs (or one) back to waiting", "aq queue retry night", "aq queue retry night r003")
+    queue_retry.add_argument("name")
+    queue_retry.add_argument("run_id", nargs="?", default=None)
+    add_dry_run_flag(queue_retry)
+    queue_remove = _parser(queue_sub, "remove", "Delete a queue and its logs (asks first; refused while its runner works)", "aq queue remove night --yes")
+    queue_remove.add_argument("name")
+    add_dry_run_flag(queue_remove)
+    add_yes_flag(queue_remove)
+    queue.set_defaults(func=cmd_queue)
 
     vault = _parser(subparsers, "vault", "Aether-Vault records and the Obsidian code graph", "aq vault record --label rules ml/evaluation/rules.json",
                     'aq vault graph --summary "V6.7.1 done" --files aq_cli.py')

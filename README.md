@@ -43,14 +43,14 @@ Aether Quant is not a single static strategy. It's a **dynamic system**. At its 
 
 Proving that thesis is only half the purpose. Aether Quant is also meant to help build the next algorithm, whoever writes it. The [`aether_quant` library](#the-aether_quant-library) and the [`aq` CLI](#cli-reference) work on any signal, not just this project's, and offer the same tools it judges itself by: position sizing, book construction, order gates, a cost-aware simulator, pre-registered research with counted trials and once-only holdouts, overfitting tests, Lean-exact statistics, and generations that hand over gradually. The safety-critical functions behind them are proved in Lean 4 and tested against those proofs. Documentation, tutorials and the API reference: [https://leon1706-lol.github.io/Aether-quant/](https://leon1706-lol.github.io/Aether-quant/).
 
-The book trading today is two parts, on paper only: a long-only crypto trend sleeve (70%) and a multi-asset model book (30%) over equities, bond ETFs, crypto and forex. It is labelled *reinstated, not verified*: no pre-registered test has found a verified edge for either, and the model book was installed by the owner's rule, inside a 10% volatility and 15% drawdown ceiling, not because it passed one.
+The book trading today is two parts, on paper only: a long-only crypto trend sleeve (70%) and a multi-asset model book (30%) over equities, bond ETFs, crypto and forex. It is labelled *reinstated, not verified*: no pre-registered test has found a verified edge for either, and the model book was installed by the owner's rule, inside a 10% volatility and 15% drawdown ceiling, not because it passed one. Its models (vintage `v672_g0008`, 2026-11-26) were also the owner's choice: the best-scoring recipes of a round in which no trial survived (#432).
 
 <!-- AQ:STATUS_START -->
 | Lean Sharpe | Net profit | Max drawdown | Sharpe without T-bill carry | Alpha t | Deflated Sharpe |
 |---|---|---|---|---|---|
-| 0.57 | 31.249% | 9.40% | 0.66 | -0.19 | 1.54% |
+| 0.56 | 30.847% | 8.78% | 0.65 | -0.24 | 1.51% |
 
-_Lean run `2026-11-16_16-25-28`, 2023-07-01 to 2026-11-02, computed 2026-11-20 11:27 UTC. Details: [Backtest Statistics](#backtest-statistics)._
+_Lean run `2026-11-26_13-33-01`, 2023-07-01 to 2026-11-02, computed 2026-11-27 19:19 UTC. Details: [Backtest Statistics](#backtest-statistics)._
 <!-- AQ:STATUS_END -->
 
 ## Quickstart
@@ -69,7 +69,7 @@ Retraining the model stack fits a 4 GB machine: `aq cycle retrain --host local -
 ## Known Limitations
 
 - **No demonstrated edge.** The book is mostly crypto exposure, and almost all of its result came before mid-2025. The model book's 12 optimizers and 6 signal mixes (R-BOOK1, R-MIX1) all scored a negative Sharpe in 2021-04 to 2023-06 and none survived, and the model's rank IC is under 0.07 in every class. See [Alpha by Period](#alpha-by-period).
-- **Nothing has survived selection.** None of the project's <!--fact:research.trials-->258<!--/fact--> pre-registered trials survived, so the holdouts stay unread. See [Research Record](#research-record).
+- **Nothing has survived selection.** None of the project's <!--fact:research.trials-->285<!--/fact--> pre-registered trials survived, so the holdouts stay unread. See [Research Record](#research-record).
 - **Hindsight in the universe.** The 11 coins are today's survivors. The same rule scored Sharpe -0.06 on coins no rule had read (#301). EOS, which Coinbase delisted, left the book on 2026-11-07 (#311).
 - **Paper only, and no broker yet.** Interactive Brokers cannot fill this sleeve, and the crypto venue (Coinbase assumed) needs an API key (#192). See RUNBOOK "When the keys arrive".
 - **IB is unverified end to end.** Connection, live futures margin and all <!--fact:options.structures-->43<!--/fact--> option structures have only met Lean's samples, never a real Gateway. Futures and options stay data-empty until a key is connected (`aq ib status`).
@@ -156,6 +156,7 @@ Retraining the model stack fits a 4 GB machine: `aq cycle retrain --host local -
   - [`aq deps`](#aq-deps)
   - [`aq coverage`](#aq-coverage)
   - [`aq codespace`](#aq-codespace)
+  - [`aq queue`](#aq-queue)
   - [`aq vault`](#aq-vault)
   - [`aq problems`](#aq-problems)
   - [`aq lint`](#aq-lint)
@@ -184,7 +185,7 @@ Retraining the model stack fits a 4 GB machine: `aq cycle retrain --host local -
 
 ## The `aether_quant` Library
 
-One importable package over the same pure functions the live algorithm and the research chain call: <!--fact:library.names-->1180<!--/fact--> public names across <!--fact:library.modules-->34<!--/fact--> modules.
+One importable package over the same pure functions the live algorithm and the research chain call: <!--fact:library.names-->1227<!--/fact--> public names across <!--fact:library.modules-->34<!--/fact--> modules.
 
 ```powershell
 pip install "aether-quant[research]"    # the library is Apache-2.0; scipy, scikit-learn and friends come with [research]
@@ -446,13 +447,13 @@ The shipped book's numbers from the real Lean engine. Every table is generated, 
 | Metric | Value |
 |---|---|
 | Backtest window | 2023-07-01 to 2026-11-02 |
-| Sharpe Ratio | 0.571 |
-| Net Profit | 31.249% |
-| Compounding Annual Return | 8.462% |
-| Drawdown | 9.400% |
-| Total Orders | 1445 |
-| Win Rate | 51% |
-| Last updated | 2026-11-17 10:09 UTC (auto-generated by `aq backtest`) |
+| Sharpe Ratio | 0.563 |
+| Net Profit | 30.847% |
+| Compounding Annual Return | 8.363% |
+| Drawdown | 8.800% |
+| Total Orders | 1520 |
+| Win Rate | 52% |
+| Last updated | 2026-11-27 19:18 UTC (auto-generated by `aq backtest`) |
 <!-- AQ:BACKTEST_END -->
 
 ### Benchmarks
@@ -460,14 +461,14 @@ The shipped book's numbers from the real Lean engine. Every table is generated, 
 <!-- AQ:BTSTATS_BENCHMARKS_START -->
 | Series | Total return | Annual return | Volatility | Sharpe | Max drawdown |
 |---|---|---|---|---|---|
-| **Portfolio** (with the T-bill sweep) | +31.65% | +8.62% | 7.29% | 1.17 | 9.40% |
-| **Strategy** (without the sweep) | +16.29% | +4.64% | 7.30% | 0.66 | 11.43% |
+| **Portfolio** (with the T-bill sweep) | +31.21% | +8.51% | 7.19% | 1.17 | 8.78% |
+| **Strategy** (without the sweep) | +15.94% | +4.55% | 7.20% | 0.65 | 10.86% |
 | SPY | +76.55% | +18.64% | 14.91% | 1.22 | 18.76% |
 | 60/40 SPY/AGG, rebalanced daily | +48.09% | +12.53% | 9.63% | 1.27 | 11.27% |
 | Bitcoin, buy and hold | +157.01% | +32.83% | 46.20% | 0.84 | 53.06% |
 | The book's 11 coins, equal weight | +156.78% | +32.79% | 65.28% | 0.76 | 57.09% |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC · same sessions to the last equity close, no risk-free rate_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC · same sessions to the last equity close, no risk-free rate_
 <!-- AQ:BTSTATS_BENCHMARKS_END -->
 
 ### Alpha by Period
@@ -475,16 +476,16 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC · same sessions to 
 <!-- AQ:ALPHA_START -->
 | Period | Dates | Sharpe | 95% interval | Alpha per year | Alpha t | Deflated Sharpe |
 |---|---|---|---|---|---|---|
-| Whole run | 2023-07-02 to 2026-11-04 | 0.66 | -0.54 to 1.86 | -0.45% | -0.19 | 1.54% |
-| First half | 2023-07-02 to 2025-06-30 | 1.21 | -0.42 to 2.87 | -0.83% | -0.25 | 18.66% |
-| Second half | 2025-07-01 to 2026-11-02 | -0.16 | -1.84 to 1.55 | +0.87% | 0.26 | 1.06% |
-| Long run, same rule | 2019-01-02 to 2026-11-04 | 0.71 | -0.04 to 1.54 | -0.32% | -0.19 | 0.10% |
+| Whole run | 2023-07-02 to 2026-11-04 | 0.65 | -0.52 to 1.86 | -0.54% | -0.24 | 1.51% |
+| First half | 2023-07-02 to 2025-06-30 | 1.16 | -0.43 to 2.79 | -1.27% | -0.40 | 16.93% |
+| Second half | 2025-07-01 to 2026-11-02 | -0.11 | -1.79 to 1.57 | +1.21% | 0.38 | 1.25% |
+| Long run, same rule | 2019-01-02 to 2026-11-04 | 0.68 | -0.07 to 1.48 | -0.51% | -0.30 | 0.06% |
 
 **Proof of alpha (R-ALPHA1): not demonstrated** (full-window alpha t < 2.0; deflated Sharpe < 0.95).
 
-_With SPY and AGG read a session late, as the crypto series is, the full-window alpha t is -0.22 (#330). R-ALPHA1 reads the figure in the table._
+_With SPY and AGG read a session late, as the crypto series is, the full-window alpha t is -0.25 (#330). R-ALPHA1 reads the figure in the table._
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC · alpha against SPY / AGG / BTCUSD with a Newey-West t · deflated over 258 ledger trials_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC · alpha against SPY / AGG / BTCUSD with a Newey-West t · deflated over 258 ledger trials_
 <!-- AQ:ALPHA_END -->
 
 ### General Characteristics
@@ -494,23 +495,23 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC · alpha against SPY
 |---|---|---|---|
 | Time range | 2023-07-01 to 2026-11-02 |  |  |
 | Years | 3.35 |  |  |
-| Average AUM | $121,046 |  |  |
-| Capacity (Lean estimate) | $520,000 |  | lowest-capacity asset AAA XHPVXIJUWS4L |
-| Leverage, mean (gross exposure / NAV) | 1.05x | 0.18x |  |
-| Leverage, max | 1.14x | 0.28x |  |
-| Maximum dollar position | — | $6,804 | ETHUSD on 2026-08-21 |
-| Ratio of longs (share of bets) | — | 64.60% |  |
-| Longs : shorts (bets) | — | 188 : 103 |  |
-| Frequency of bets (per year) | — | 86.9 |  |
-| Average holding period (days, notional-weighted) | — | 52.1 |  |
-| Annualized turnover (traded notional / AUM) | 2.90x | 2.39x |  |
+| Average AUM | $120,485 |  |  |
+| Capacity (Lean estimate) | $370,000 |  | lowest-capacity asset AAA XHPVXIJUWS4L |
+| Leverage, mean (gross exposure / NAV) | 1.06x | 0.19x |  |
+| Leverage, max | 1.16x | 0.28x |  |
+| Maximum dollar position | — | $6,595 | BTCUSD on 2025-07-03 |
+| Ratio of longs (share of bets) | — | 59.24% |  |
+| Longs : shorts (bets) | — | 218 : 150 |  |
+| Frequency of bets (per year) | — | 109.9 |  |
+| Average holding period (days, notional-weighted) | — | 51.8 |  |
+| Annualized turnover (traded notional / AUM) | 2.93x | 2.42x |  |
 | Correlation to underlying (SPY, daily) | 0.307 | 0.308 |  |
 | Start equity | $100,000 |  |  |
-| End equity | $131,249 |  |  |
-| Total orders | 1,445 |  |  |
-| Lean portfolio turnover (daily mean) | 0.810% |  |  |
+| End equity | $130,847 |  |  |
+| Total orders | 1,520 |  |  |
+| Lean portfolio turnover (daily mean) | 0.830% |  |  |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_GENERAL_END -->
 
 ### Performance
@@ -518,23 +519,23 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 <!-- AQ:BTSTATS_PERFORMANCE_START -->
 | Metric | Portfolio | Strategy |
 |---|---|---|
-| PnL | +$31,249 | +$16,451 |
-| PnL from the T-bill sweep (carry) | +$14,798 |  |
-| PnL from long positions (closed bets, net of fees) | — | +$18,122 |
-| PnL from short positions (closed bets, net of fees) | — | -$1,336 |
-| Annualized rate of return | +8.46% | +4.65% |
-| Hit ratio (closed bets net of fees) | — | 44.16% |
-| Average return from hits | — | +36.63% |
-| Average return from misses | — | -16.15% |
-| Time-weighted return (no external flows: the chained return) | +31.25% | +16.45% |
-| Net profit (Lean) | 31.249% |  |
-| Win rate / loss rate (Lean, all trades) | 51% / 49% |  |
-| Average win / average loss (Lean) | 0.10% / -0.06% |  |
-| Profit-loss ratio (Lean) | 1.72 |  |
-| Expectancy (Lean) | 0.377 |  |
-| Unrealized at the end (Lean) | +$11,548 |  |
+| PnL | +$30,847 | +$16,140 |
+| PnL from the T-bill sweep (carry) | +$14,707 |  |
+| PnL from long positions (closed bets, net of fees) | — | +$17,590 |
+| PnL from short positions (closed bets, net of fees) | — | -$1,491 |
+| Annualized rate of return | +8.36% | +4.57% |
+| Hit ratio (closed bets net of fees) | — | 44.65% |
+| Average return from hits | — | +34.87% |
+| Average return from misses | — | -13.27% |
+| Time-weighted return (no external flows: the chained return) | +30.85% | +16.14% |
+| Net profit (Lean) | 30.847% |  |
+| Win rate / loss rate (Lean, all trades) | 52% / 48% |  |
+| Average win / average loss (Lean) | 0.09% / -0.05% |  |
+| Profit-loss ratio (Lean) | 1.61 |  |
+| Expectancy (Lean) | 0.368 |  |
+| Unrealized at the end (Lean) | +$12,145 |  |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_PERFORMANCE_END -->
 
 ### Runs and Drawdowns
@@ -544,17 +545,17 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 |---|---|---|
 | HHI of positive returns | 0.002 | 0.002 |
 | HHI of negative returns | 0.002 | 0.002 |
-| HHI of time between bets (bets per month) | — | 0.011 |
-| 95-percentile drawdown | 4.72% | 6.58% |
-| 95-percentile time under water (days) | 224.5 | 237.6 |
-| Maximum drawdown | 9.40% | 12.55% |
+| HHI of time between bets (bets per month) | — | 0.010 |
+| 95-percentile drawdown | 4.49% | 6.50% |
+| 95-percentile time under water (days) | 218.0 | 239.8 |
+| Maximum drawdown | 8.78% | 11.92% |
 | Longest time under water (days) | 393 | 393 |
-| Drawdown episodes | 35 | 28 |
-| Drawdown (Lean) | 9.400% |  |
-| Drawdown recovery (Lean, days) | 241 |  |
-| Maximum drawdown duration (Lean) | 209.04:00:00 |  |
+| Drawdown episodes | 37 | 26 |
+| Drawdown (Lean) | 8.800% |  |
+| Drawdown recovery (Lean, days) | 221 |  |
+| Maximum drawdown duration (Lean) | 159.00:00:00 |  |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_RUNS_END -->
 
 ### Implementation Shortfall
@@ -562,15 +563,15 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 <!-- AQ:BTSTATS_SHORTFALL_START -->
 | Metric | Portfolio | Strategy |
 |---|---|---|
-| Traded notional | $1,174,824 | $968,550 |
-| Broker fees | $6,912 | $6,826 |
-| Broker fees per turnover (bps of traded notional) | 58.8 bps | 70.5 bps |
-| Average slippage per turnover (bps vs the bar's open) | 7.5 bps | 8.9 bps |
-| Dollar performance per turnover (bps) | 266.0 bps | 169.8 bps |
-| Return on execution costs (net PnL / (fees + slippage)) | 4.01x | 2.14x |
-| Total fees (Lean) | $6,912 |  |
+| Traded notional | $1,183,043 | $977,892 |
+| Broker fees | $6,772 | $6,690 |
+| Broker fees per turnover (bps of traded notional) | 57.2 bps | 68.4 bps |
+| Average slippage per turnover (bps vs the bar's open) | 7.3 bps | 8.6 bps |
+| Dollar performance per turnover (bps) | 260.7 bps | 165.0 bps |
+| Return on execution costs (net PnL / (fees + slippage)) | 4.04x | 2.14x |
+| Total fees (Lean) | $6,772 |  |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_SHORTFALL_END -->
 
 ### Return/Risk Efficiency
@@ -578,22 +579,22 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 <!-- AQ:BTSTATS_EFFICIENCY_START -->
 | Metric | Portfolio | Strategy | Note |
 |---|---|---|---|
-| Annualized Sharpe ratio (Lean: risk-free rate subtracted) | 0.571 |  |  |
-| Annualized Sharpe ratio (no risk-free rate) | 1.182 | 0.659 |  |
-| Information ratio vs SPY | -0.675 | -0.934 |  |
-| Information ratio (Lean) | -0.773 |  |  |
-| Probabilistic Sharpe ratio (P[true Sharpe > 0]) | 98.56% | 88.74% |  |
-| Probabilistic Sharpe ratio (Lean, vs its benchmark) | 18.916% |  |  |
-| Deflated Sharpe ratio | 23.21% | 4.53% | 215 registered trials, expected best Sharpe 1.58 |
-| Sortino ratio (Lean) | 0.869 |  |  |
-| Alpha / beta (Lean) | 0.018 / 0.15 |  |  |
-| Annual standard deviation (Lean) | 0.071 |  |  |
+| Annualized Sharpe ratio (Lean: risk-free rate subtracted) | 0.563 |  |  |
+| Annualized Sharpe ratio (no risk-free rate) | 1.182 | 0.654 |  |
+| Information ratio vs SPY | -0.683 | -0.941 |  |
+| Information ratio (Lean) | -0.781 |  |  |
+| Probabilistic Sharpe ratio (P[true Sharpe > 0]) | 98.55% | 88.55% |  |
+| Probabilistic Sharpe ratio (Lean, vs its benchmark) | 18.541% |  |  |
+| Deflated Sharpe ratio | 23.17% | 4.44% | 215 registered trials, expected best Sharpe 1.58 |
+| Sortino ratio (Lean) | 0.863 |  |  |
+| Alpha / beta (Lean) | 0.017 / 0.147 |  |  |
+| Annual standard deviation (Lean) | 0.070 |  |  |
 | Annual variance (Lean) | 0.0050 |  |  |
 | Tracking error (Lean) | 0.143 |  |  |
-| Treynor ratio (Lean) | 0.272 |  |  |
-| Sharpe, Lean formula (shipped rate file/365) | 0.571 |  |  |
+| Treynor ratio (Lean) | 0.269 |  |  |
+| Sharpe, Lean formula (shipped rate file/365) | 0.563 |  |  |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_EFFICIENCY_END -->
 
 ### Attribution
@@ -601,13 +602,13 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 <!-- AQ:BTSTATS_ATTRIBUTION_START -->
 | Class | Net PnL | Return on AUM (annual) | Volatility (annual) | Sharpe | Max drawdown (on AUM) | Risk share | Fees |
 |---|---|---|---|---|---|---|---|
-| bond | -$439 | -0.11% | 0.04% | -2.63 | 0.37% | 0.05% | $177 |
-| cash_sweep | +$14,798 | +3.65% | 0.29% | 12.78 | 0.31% | 0.32% | $85 |
-| crypto | +$17,415 | +4.30% | 7.09% | 0.69 | 12.84% | 99.28% | $6,510 |
-| equity | -$475 | -0.12% | 0.16% | -0.70 | 0.51% | 0.36% | $139 |
-| unattributed (Lean minus rebuilt) | -$49 | | | | | | |
+| bond | -$496 | -0.12% | 0.04% | -2.75 | 0.42% | 0.08% | $209 |
+| cash_sweep | +$14,707 | +3.65% | 0.29% | 12.92 | 0.30% | 0.32% | $83 |
+| crypto | +$16,879 | +4.18% | 7.00% | 0.68 | 12.35% | 99.32% | $6,283 |
+| equity | -$191 | -0.05% | 0.15% | -0.27 | 0.31% | 0.28% | $198 |
+| unattributed (Lean minus rebuilt) | -$52 | | | | | | |
 
-_Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
+_Run `2026-11-26_13-33-01` · computed 2026-11-27 19:19 UTC_
 <!-- AQ:BTSTATS_ATTRIBUTION_END -->
 
 ### Robustness
@@ -619,12 +620,12 @@ _Run `2026-11-16_16-25-28` · computed 2026-11-20 11:27 UTC_
 
 | Metric | p5 | p50 | p95 |
 |---|---|---|---|
-| Final return | 2.708382% | 30.373177% | 70.664238% |
-| Annualized Sharpe | 0.150314 | 1.160635 | 2.213691 |
-| Max drawdown | 5.060089% | 8.029595% | 13.509692% |
-| P(negative total return): **0.034** |||
+| Final return | 3.468928% | 30.069332% | 70.261826% |
+| Annualized Sharpe | 0.176599 | 1.159242 | 2.223483 |
+| Max drawdown | 4.954484% | 7.830552% | 13.343029% |
+| P(negative total return): **0.031** |||
 
-_1000 block-bootstrapped histories (block 20 days, seed 42) of Lean run `2026-11-16_16-25-28`'s 1222 daily returns, 2023-07-01 to 2026-11-02. The run itself returned 31.25%; computed 2026-11-20 11:26 UTC (rendered 2026-11-20 15:21 UTC)._
+_1000 block-bootstrapped histories (block 20 days, seed 42) of Lean run `2026-11-26_13-33-01`'s 1222 daily returns, 2023-07-01 to 2026-11-02. The run itself returned 30.85%; computed 2026-11-27 19:18 UTC (rendered 2026-11-27 19:19 UTC)._
 <!-- AQ:MONTECARLO_END -->
 
 <details>
@@ -637,23 +638,23 @@ Deeper distribution statistics across all Monte Carlo runs:
 
 | p5 | p25 | p50 | p75 | p95 |
 |---|---|---|---|---|
-| 2.708382 | 18.329887 | 30.373177 | 44.287211 | 70.664238 |
+| 3.468928 | 18.484539 | 30.069332 | 44.022845 | 70.261826 |
 
 **Annualized Sharpe**
 
 | p5 | p25 | p50 | p75 | p95 |
 |---|---|---|---|---|
-| 0.150314 | 0.754331 | 1.160635 | 1.567745 | 2.213691 |
+| 0.176599 | 0.773378 | 1.159242 | 1.557269 | 2.223483 |
 
 **Max drawdown (%)**
 
 | p5 | p25 | p50 | p75 | p95 |
 |---|---|---|---|---|
-| 5.060089 | 6.500643 | 8.029595 | 10.084157 | 13.509692 |
+| 4.954484 | 6.309155 | 7.830552 | 9.86139 | 13.343029 |
 
-- Best run total return: **123.2148%**
-- Worst run total return: **-13.4437%**
-- Probability of a negative total return: **0.034**
+- Best run total return: **119.8868%**
+- Worst run total return: **-11.558%**
+- Probability of a negative total return: **0.031**
 - Config: n_runs=1000, method=`block`, block_size=20d, seed=42 (pinned - the section only changes when underlying results change)
 
 The red line in the chart above is the element-wise AVERAGE of all run equity curves; faint blue lines are the individual bootstrap histories.
@@ -676,6 +677,9 @@ Each search used rules written before any score. Details are in [`development/Pr
 | Round 4F: the two voided trials again | 2 | 0 | SPY on term and credit, Sharpe 0.75 on one name, failed the placebo | #336 |
 | R-LOSS1: five training losses against the control, on the retrained stack | 6 | 0 | `ic_pearson`, mean class IC 0.035 against the control's 0.048 | #407 |
 | R-BOOK2: the model book rebuilt on the strongest score (`ml_a2`), for the 70/30 flip | 9 | 0; overfitting probability 0.79 | Pooled ranks of `ml_a2`, Sharpe 0.74, second half 0.33 | #409 |
+| R-STACK1: the model stack's training, losses, optimizers, depth and mixture-of-experts heads, with two ensembles | 25 | 0; overfitting probability 0.75 | Long-short Sharpe loss on the sequence model, mean class IC 0.039 (t 1.37); seed noise about ±0.02 | #430 |
+| R-INSTALL4: the owner's override, g0008 retrained on S04 + M02 (one book trial) | 1 | Installed by the owner, not by the rule (its IC test failed) | Lean Sharpe 0.563 against the pin's 0.571, drawdown 8.8% against 9.4% | #432 |
+| R-MOE1: the legacy mixture of experts combined with `ml_a1` (one book trial) | 1 | 0: the IC test failed, so no Lean run | Lower IC in every class (bonds 0.045 against 0.078); offline book Sharpe 0.686 against 0.605, reported only | #438 |
 
 ### Disclaimer
 
@@ -689,7 +693,7 @@ One test file per source module; the badge above counts them on CI's last green 
 
 ## CLI Reference
 
-`aq --help` lists <!--fact:aq.commands-->70<!--/fact--> commands, and `aq <command> --help` gives every flag. Dry run is the default wherever a command writes data or config.
+`aq --help` lists <!--fact:aq.commands-->71<!--/fact--> commands, and `aq <command> --help` gives every flag. Dry run is the default wherever a command writes data or config.
 
 #### `aq hello`
 ```text
@@ -745,6 +749,7 @@ Builds the dataset and trains the models into `ml/`.
 - **`--resume [RUN_ID]`:** every mode but `--init-only` records a folder `ml/cycle/train_<id>/` when it starts (its settings, its version ids, the walk-forward's id, its finished steps). `--resume` continues the newest stopped run, or `RUN_ID`, with those settings. Finished steps are skipped, a walk-forward continues at its next window, a window reuses its dataset and baseline when they were written completely, and the sequence trainer continues from its last epoch. `--list-runs` lists the `aq train` and `aq cycle retrain` runs with their finished steps.
 - **`--dry-run`:** Print the mode and settings it would run with, and stop
 - **`--json`:** With --list-runs: print JSON
+- **`--queue`:** Append this training run to queue NAME instead of running it now (`aq queue run NAME --detach`)
 
 #### `aq test`
 ```text
@@ -805,9 +810,10 @@ aq cycle status [--ledger-file F]
 aq cycle research {rules|score|placebo|gate|pbo|freeze|hold|report} --round R [--draft D] [--only T...] [--draws N] [--force] [--trial T] [--digest H]
 aq cycle daily [--ledger-file F] [--dry-run]
 aq cycle decide --generation G --weights W --ledger-file F --session D
-aq cycle retrain --host {local,codespace} [--procedure P] [--memory-profile {standard,low}] [--min-ram-gb GB] [--score-end D] [--smoke] [--dry-run] [--if-due] [--estimate]
+aq cycle retrain --host {local,codespace} [--procedure P] [--memory-profile {standard,low}] [--min-ram-gb GB] [--score-end D] [--run-id ID] [--config-overlay PATH] [--smoke] [--dry-run] [--if-due] [--estimate]
 aq cycle retrain --resume [RUN_ID]
 aq cycle retrain --list-runs
+aq cycle retrain --verify RUN_ID
 aq cycle promote --generation G --to {shadow,ramping,active,fading,winding_down,retired,rejected} [--ledger-file F]
 aq cycle schedule {show|install} [--platform {windows,linux}] [--host {local,codespace}] [--dry-run]
 ```
@@ -815,6 +821,10 @@ The research cycle: rounds, generations, decay and retraining.
 
 - **`status`:** what is due today.
 - **`retrain --host local`:** needs 14 GB of RAM, or 3.5 GB with `--memory-profile low` (the same models, slower); `--estimate` prints each profile's peak for your dataset, `--min-ram-gb` overrides a profile's minimum, and `--smoke` proves the plumbing anywhere.
+- **`retrain --run-id ID`:** names the run (its folder is `ml/cycle/retrain_<ID>/`); a new id by default.
+- **`retrain --config-overlay PATH`:** a stack run trains a JSON merge patch on `config.json` (RFC 7386, written once as the run's own `config.json`, which every trainer and the walk-forward read). A changed recipe is a new procedure, so its hash differs from the installed one's. `--estimate` reads the overlay too.
+- **`retrain --queue NAME`:** appends the retrain to queue NAME instead of running it now (`aq queue`).
+- **`retrain --verify RUN_ID`:** lists the walk-forward windows of a stack run with a failed trainer or a missing model (a window whose trainer wrote nothing for too few rows has a `.skipped` record instead) and exits 1 if there is one. A resumed walk-forward retries such a window.
 - **`retrain --resume [RUN_ID]`:** continues a stopped retrain (the newest unfinished one, or `RUN_ID`) with its own settings. Its folder `ml/cycle/retrain_<id>/` holds `resume.json`, `state.json` and `walk_forward_run_id`: finished stages and walk-forward windows are skipped, a window's finished trainers are reused, and the sequence trainer continues from its last epoch. A Codespace run and its retries resume the same way on that machine. `k06` and `k07` keep each test year's scores in `years/`, so they continue at their next year. `--list-runs` lists every run with its finished stages.
 - **`promote`:** follows R-ADMIT1 and never touches a broker setting.
 - **`--json`:** Print the status as JSON (the default output is JSON too) (`aq cycle status`)
@@ -1244,6 +1254,26 @@ GitHub Codespaces (rule 13): `list` marks a running one, which bills; `stop` sto
 - **`--dry-run`:** Print what would happen, change nothing
 - **`--yes`:** Confirm without a prompt (needed without a terminal)
 
+#### `aq queue`
+```text
+aq queue add [--from FILE] [--label LABEL] [--dry-run] [--json] name [-- COMMAND ...]
+aq queue run [--detach] [--retries N] [--dry-run] name
+aq queue status [--json] [name]
+aq queue retry [--dry-run] name [run_id]
+aq queue remove [--dry-run] [--yes] name
+aq train ... --queue NAME     aq cycle retrain ... --queue NAME     aq lab train ... --queue NAME
+```
+Long runs one after another until the list is done. A queue is `ml/queue/<name>/`: `queue.json` holds its runs in order, each run writes `<id>.log`. `run` works it one run at a time, so a 4 GB machine never trains two models at once: a run that fails is retried (once by default) and then recorded as failed, and the queue goes on. `--detach` starts the runner in its own process group, so it outlives the shell and the session; its output goes to `runner.log`. A stopped queue continues where it was: done runs are skipped, and the run it was in starts again (the trainers resume their own checkpoints). One runner works a queue at a time. `--queue NAME` on `aq train`, `aq cycle retrain` and `aq lab train` appends that command to the queue instead of running it.
+
+- **`--from`:** A file of commands, one per line (`#` comments)
+- **`--label`:** A label for the added runs
+- **`--detach`:** Start the runner in the background; it outlives this shell (its log: `ml/queue/NAME/runner.log`)
+- **`--retries`:** Retries of a failed run before it is recorded as failed (default 1)
+- **`--queue`:** Append the training command to queue NAME instead of running it now (`aq train`, `aq cycle retrain`, `aq lab train`)
+- **`--dry-run`:** Print what would happen, change nothing
+- **`--json`:** Print JSON instead of text
+- **`--yes`:** Confirm without a prompt (needed without a terminal)
+
 #### `aq vault`
 ```text
 aq vault record --label LABEL [--metric METRIC] [--dry-run] paths [paths ...]
@@ -1446,6 +1476,9 @@ The model lab: build and train networks (the production `AetherNet`, multitask a
 - **`--resume`:** Continue a stopped run
 - **`--engine`:** production: the real trainers on the project dataset (source checkout)
 - **`--production-kind`:** With --engine production: which trainer
+- **`--production-config`:** With --engine production: train with this config instead of config.json
+- **`--production-dataset`:** With --engine production: train on this dataset instead of ml/datasets/full_dataset.csv
+- **`--queue`:** Append this lab run to queue NAME instead of running it now (`aq queue run NAME --detach`)
 - **`--objective`:** With --engine production: the ranking objective
 - **`--memory-profile`:** With --engine production: the trainer's profile
 - **`--project-ledger`:** Also count the trials in the project's ledger and seal the project's holdout window
@@ -1484,11 +1517,12 @@ Lab datasets in the production dataset's columns: `build` makes features, forwar
 #### `aq stack`
 ```text
 aq stack inspect [--ml-dir ML_DIR] [--json]
+aq stack diagnose [--ml-dir ML_DIR] [--version DIR] [--epoch-ic CSV] [--out FILE] [--json]
 aq stack decay [--ml-dir ML_DIR] [--head HEAD] [--split {train,validation,backtest}] [--max-dates MAX_DATES] [--by {class,year,split}] [--window WINDOW] [--html FILE] [--json]
 aq stack attrib [--ml-dir ML_DIR] [--head HEAD] [--split {train,validation,backtest}] [--max-dates MAX_DATES] [--max-features MAX_FEATURES] [--json]
 aq stack lab-baseline [--ml-dir ML_DIR] [--head HEAD] [--split {train,validation,backtest}] [--max-dates MAX_DATES] [--lab LAB]
 ```
-The installed model stack, for research on the shipped models: `inspect` lists the models, heads with their validation and backtest IC, inputs and pins; `decay` shows the live blend's IC rolling and by class, year or split, with its half-life, on non-holdout rows only; `attrib` the permutation importance of its inputs per class; `lab-baseline` registers its scores as a lab run, so `aq lab compare` can put a lab model against production on the same rows. Needs the private `ml/`.
+The installed model stack, for research on the shipped models: `inspect` lists the models, heads with their validation and backtest IC, inputs and pins; `diagnose` reads each model's training record (the epoch early stopping chose, on how many validation dates, SWA, the train-against-validation IC gap per head), measures with `--epoch-ic` how often a resample of the validation dates would pick the same epoch, and says whether the regime experts and the gate can reach a traded position; `decay` shows the live blend's IC rolling and by class, year or split, with its half-life, on non-holdout rows only; `attrib` the permutation importance of its inputs per class; `lab-baseline` registers its scores as a lab run, so `aq lab compare` can put a lab model against production on the same rows. Needs the private `ml/`.
 
 - **`--ml-dir`:** Another model folder, e.g. ml/versions/<id>
 - **`--json`:** Print JSON instead of text
@@ -1500,6 +1534,9 @@ The installed model stack, for research on the shipped models: `inspect` lists t
 - **`--html`:** Also write an HTML page
 - **`--max-features`:** At most this many inputs (default 30)
 - **`--lab`:** The lab folder
+- **`--version`:** Also a trained version folder (repeatable) (`diagnose`)
+- **`--epoch-ic`:** An epoch_daily_ic.csv (written with `log_epoch_daily_ic`): the selection noise of its epochs (`diagnose`)
+- **`--out`:** Also write the JSON here (`diagnose`)
 
 #### `aq trials`
 ```text

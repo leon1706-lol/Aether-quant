@@ -630,3 +630,31 @@ def test_the_low_profile_trains_the_same_multitask_model(monkeypatch, tmp_path):
         exports[name] = json.loads((root / "ml" / "versions" / "m1" / "multitask_model.json").read_text(encoding="utf-8"))["export"]
     assert exports["standard"] == exports["low"], "float32 reading changes no input the model sees"
     assert json.loads((tmp_path / "peaks.jsonl").read_text(encoding="utf-8"))["stage"] == "multitask"
+
+
+# V6.7.2: the fixed training and the new options on the multitask trainer
+
+
+def test_the_v672_recipe_trains_the_multitask_model(monkeypatch, tmp_path):
+    import sys
+
+    import train_multitask
+    from trainer_fakes import write_world
+
+    recipe = {"batch_mode": "cross_sectional", "early_stop_metric": "rank_ic", "early_stop_heads": ["sector_neutral_rank_20d"], "log_epoch_daily_ic": True,
+              "swa": {"enabled": True, "mode": "around_best", "half_width": 1}, "residual": True, "hidden_layers": [8, 8],
+              "moe": {"enabled": True, "gate": "learned", "experts": 2, "heads": ["sector_neutral_rank_20d"]}, "optimizer": "radam_lookahead"}
+    paths = write_world(tmp_path, epochs=4, training_overrides=recipe)
+    monkeypatch.setattr(train_multitask, "ML_DIR", tmp_path / "ml")
+    monkeypatch.setattr(sys, "argv", ["train_multitask", "--version-id", "m1", "--config-path", str(paths["config"]), "--dataset-path", str(paths["dataset"]),
+                                      "--feature-schema-path", str(paths["schema"]), "--seed", "4"])
+    assert train_multitask.main() == 0
+    folder = tmp_path / "ml" / "versions" / "m1"
+    export = json.loads((folder / "multitask_model.json").read_text(encoding="utf-8"))["export"]
+    assert export["heads"]["sector_neutral_rank_20d"]["type"] == "moe" and [layer["type"] for layer in export["trunk"]].count("residual_save") == 1
+    metrics = json.loads((folder / "multitask_training_metrics.json").read_text(encoding="utf-8"))
+    recipe_out = metrics["training_recipe"]
+    assert recipe_out["swa"]["mode"] == "around_best" and recipe_out["residual"]
+    assert recipe_out["early_stop_heads"] == ["sector_neutral_rank_20d"] and recipe_out["early_stop_head"] == "sector_neutral_rank_20d", "a single listed head is the one recorded (#434)"
+    assert metrics["early_stop_metric"] == "sector_neutral_rank_20d_ic"
+    assert (folder / "epoch_daily_ic.csv").exists()

@@ -115,13 +115,34 @@ if TYPE_CHECKING:  # the torch-backed names `__getattr__` loads on first use
         soft_rank_within_groups,
         soft_spearman_loss,
     )
+    from lab.moe_heads import (
+        MoEHead,
+        class_input_indices,
+        export_moe_head,
+        gate_weights_for_rows,
+        install_moe_heads,
+        load_balance_loss,
+        moe_auxiliary_loss,
+        run_head,
+    )
     from lab.training_utils import (
+        SAM,
         CrossSectionalDateBatchSampler,
+        EarlyStopMonitor,
+        EpochStateWindow,
+        Lookahead,
+        SwaController,
+        auxiliary_loss,
         build_cross_sectional_date_batches,
         build_date_group_ids,
         build_lr_scheduler,
         build_optimizer,
+        composite_head_metric,
+        early_stop_heads,
         is_new_best_epoch,
+        monitored_metric_key,
+        neighbourhood_average,
+        optimizer_step,
         select_device,
         set_seed,
         smoothed_metric,
@@ -143,7 +164,9 @@ _TORCH_NAMES = {
     "lab.training_utils": (
         "set_seed", "build_optimizer", "build_lr_scheduler", "swa_accumulate", "swa_finalize", "smoothed_metric", "is_new_best_epoch",
         "build_cross_sectional_date_batches", "CrossSectionalDateBatchSampler", "build_date_group_ids", "select_device",
+        "EarlyStopMonitor", "EpochStateWindow", "Lookahead", "SAM", "SwaController", "auxiliary_loss", "composite_head_metric", "early_stop_heads", "monitored_metric_key", "neighbourhood_average", "optimizer_step",
     ),
+    "lab.moe_heads": ("MoEHead", "class_input_indices", "export_moe_head", "gate_weights_for_rows", "install_moe_heads", "load_balance_loss", "moe_auxiliary_loss", "run_head"),
 }
 _LAZY = {name: module for module, names in _TORCH_NAMES.items() for name in names}
 
@@ -177,4 +200,7 @@ __all__ = [
     "listnet_loss", "long_short_sharpe_loss", "masked_bce_with_logits_loss", "masked_mse_loss", "rank_turnover_penalty",
     "resolve_horizon_head_config", "row_context_targets", "select_device", "set_seed", "smoothed_metric", "soft_rank_within_groups",
     "soft_spearman_loss", "swa_accumulate", "swa_finalize",
+    "EarlyStopMonitor", "EpochStateWindow", "Lookahead", "MoEHead", "SAM", "SwaController", "auxiliary_loss", "class_input_indices",
+    "composite_head_metric", "early_stop_heads", "export_moe_head", "gate_weights_for_rows", "install_moe_heads", "load_balance_loss",
+    "moe_auxiliary_loss", "monitored_metric_key", "neighbourhood_average", "optimizer_step", "run_head",
 ]

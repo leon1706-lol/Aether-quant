@@ -11,6 +11,7 @@ from inference import (
     select_model_inputs,
     select_sequence_inputs,
 )
+from inference.exported_model import uses_extended_ops
 
 __all__ = [
     "average_head_outputs",
@@ -22,4 +23,5 @@ __all__ = [
     "run_exported_sequence_multitask_model",
     "select_model_inputs",
     "select_sequence_inputs",
+    "uses_extended_ops",
 ]

@@ -202,7 +202,7 @@ aq pipeline list [-h] [--config CONFIG] [--run-id RUN_ID] [--runs-dir RUNS_DIR] 
 Run the training pipeline (wraps python train.py)
 
 ```text
-aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --gating-only | --multitask-only | --sequence-only | --topology-only | --strategy-selector-only | --rl-sizing-only | --walk-forward] [--step-days STEP_DAYS] [--mode {rolling,expanding}] [--include-multitask] [--include-sequence] [--resume-run-id RESUME_RUN_ID] [--metrics METRICS] [--seed SEED] [--ranking-objective {mse,soft_spearman,listnet,ic_pearson,ls_sharpe,class_balanced,cost_aware}] [--memory-profile {standard,low}] [--resume [RUN_ID]] [--list-runs] [--dry-run] [--json]
+aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --gating-only | --multitask-only | --sequence-only | --topology-only | --strategy-selector-only | --rl-sizing-only | --walk-forward] [--step-days STEP_DAYS] [--mode {rolling,expanding}] [--include-multitask] [--include-sequence] [--resume-run-id RESUME_RUN_ID] [--metrics METRICS] [--seed SEED] [--ranking-objective {mse,soft_spearman,listnet,ic_pearson,ls_sharpe,class_balanced,cost_aware}] [--memory-profile {standard,low}] [--resume [RUN_ID]] [--list-runs] [--dry-run] [--json] [--queue NAME]
 ```
 
 | Flag | Meaning |
@@ -231,6 +231,7 @@ aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --g
 | `--list-runs` | List the `aq train` and `aq cycle retrain` runs with their finished steps, and stop |
 | `--dry-run` | Print the mode and settings it would run with, and stop |
 | `--json` | With --list-runs: print JSON |
+| `--queue` | Append this training run to queue NAME instead of running it now (aq queue run NAME --detach) |
 
 ### `aq test`
 
@@ -439,7 +440,7 @@ aq cycle decide [-h] --generation GENERATION --weights WEIGHTS --ledger-file LED
 Retrain on this machine or the training Codespace, resumable (RAM preflight; --smoke proves the plumbing anywhere)
 
 ```text
-aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smoke] [--dry-run] [--if-due] [--memory-profile {standard,low}] [--min-ram-gb MIN_RAM_GB] [--score-end SCORE_END] [--estimate] [--resume [RUN_ID]] [--list-runs]
+aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smoke] [--dry-run] [--if-due] [--memory-profile {standard,low}] [--min-ram-gb MIN_RAM_GB] [--score-end SCORE_END] [--estimate] [--resume [RUN_ID]] [--list-runs] [--queue NAME] [--run-id RUN_ID] [--config-overlay PATH] [--verify RUN_ID]
 ```
 
 | Flag | Meaning |
@@ -455,6 +456,10 @@ aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smok
 | `--estimate` | Print each memory profile's estimated peak for the active dataset, and stop |
 | `--resume` | Continue a stopped retrain with its own settings (the newest unfinished one, or RUN_ID): finished stages are skipped, the walk-forward and the sequence trainer continue where they stopped |
 | `--list-runs` | List the retrain and `aq train` runs with their finished stages, and stop |
+| `--queue` | Append this retrain to queue NAME instead of running it now (aq queue run NAME --detach) |
+| `--run-id` | Name the run (its folder is ml/cycle/retrain_&lt;RUN_ID&gt;); a new id by default |
+| `--config-overlay` | A stack run: a JSON merge patch on config.json; every trainer and the walk-forward train the merged config |
+| `--verify` | List the walk-forward windows of a stack run with a failed or missing trainer, and stop (exit 1 if any) |
 
 #### `aq cycle promote`
 
@@ -1724,6 +1729,87 @@ aq codespace delete [-h] [--dry-run] [--yes] name
 | `--dry-run` | Print what would happen, change nothing |
 | `--yes` | Confirm without a prompt (needed without a terminal) |
 
+### `aq queue`
+
+Long runs one after another until the list is done: add commands, run them detached, see where they are
+
+```text
+aq queue [-h] {add,run,status,retry,remove} ...
+```
+
+#### `aq queue add`
+
+Append commands to a queue (after --, or one per line of a file with --from)
+
+```text
+aq queue add [-h] [--from FILE] [--label LABEL] [--dry-run] [--json] name [run_command ...]
+```
+
+| Flag | Meaning |
+|---|---|
+| `name` | The queue (a folder under ml/queue/) |
+| `--from` | A file of commands, one per line (# comments) |
+| `--label` | A label for the added runs |
+| `run_command` | The command, after -- |
+| `--dry-run` | Print what would happen, change nothing |
+| `--json` | Print JSON instead of text |
+
+#### `aq queue run`
+
+Work the queue to its end, one run at a time (a failure is retried, then recorded, and the queue goes on)
+
+```text
+aq queue run [-h] [--detach] [--retries RETRIES] [--dry-run] name
+```
+
+| Flag | Meaning |
+|---|---|
+| `name` |  |
+| `--detach` | Start the runner in the background; it outlives this shell (its log: ml/queue/NAME/runner.log) |
+| `--retries` | Retries of a failed run before it is recorded as failed (default 1) |
+| `--dry-run` | Print what would happen, change nothing |
+
+#### `aq queue status`
+
+Each run's state (done, running, waiting, failed); every queue without a name
+
+```text
+aq queue status [-h] [--json] [name]
+```
+
+| Flag | Meaning |
+|---|---|
+| `name` |  |
+| `--json` | Print JSON instead of text |
+
+#### `aq queue retry`
+
+Put failed runs (or one) back to waiting
+
+```text
+aq queue retry [-h] [--dry-run] name [run_id]
+```
+
+| Flag | Meaning |
+|---|---|
+| `name` |  |
+| `run_id` |  |
+| `--dry-run` | Print what would happen, change nothing |
+
+#### `aq queue remove`
+
+Delete a queue and its logs (asks first; refused while its runner works)
+
+```text
+aq queue remove [-h] [--dry-run] [--yes] name
+```
+
+| Flag | Meaning |
+|---|---|
+| `name` |  |
+| `--dry-run` | Print what would happen, change nothing |
+| `--yes` | Confirm without a prompt (needed without a terminal) |
+
 ### `aq vault`
 
 Aether-Vault records and the Obsidian code graph
@@ -2338,14 +2424,14 @@ aq lab init [-h] directory
 A model folder from a template: model.py, config.toml, a shape test
 
 ```text
-aq lab new [-h] [--lab LAB] --template {mlp,multitask,tcn,linear} [--force] name
+aq lab new [-h] [--lab LAB] --template {mlp,multitask,tcn,linear,moe} [--force] name
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--lab` | The lab folder (default: the nearest lab.toml above here) |
 | `name` |  |
-| `--template` | mlp, multitask, tcn (production networks) or linear (numpy) |
+| `--template` | mlp, multitask, tcn, moe (production networks; moe: rank heads as a mixture of experts) or linear (numpy) |
 | `--force` | Overwrite an existing model folder |
 
 #### `aq lab train`
@@ -2353,7 +2439,7 @@ aq lab new [-h] [--lab LAB] --template {mlp,multitask,tcn,linear} [--force] name
 Train a model per seed; record the run, its out-of-sample scores, weights, pins and one ledger trial per seed
 
 ```text
-aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KEY=VALUE] [--resume [RUN_ID]] [--engine {lab,production}] [--production-kind {multitask,tcn}] [--objective OBJECTIVE] [--memory-profile {standard,low}] [--project-ledger] [--dry-run] [--json] model
+aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KEY=VALUE] [--resume [RUN_ID]] [--engine {lab,production}] [--production-kind {multitask,tcn}] [--production-config PATH] [--queue NAME] [--production-dataset PATH] [--objective OBJECTIVE] [--memory-profile {standard,low}] [--project-ledger] [--dry-run] [--json] model
 ```
 
 | Flag | Meaning |
@@ -2366,6 +2452,9 @@ aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KE
 | `--resume` | Continue a stopped run |
 | `--engine` | production: the real trainers on the project dataset (source checkout) |
 | `--production-kind` | With --engine production: which trainer |
+| `--production-config` | With --engine production: train with this config instead of config.json |
+| `--queue` | Append this lab run to queue NAME instead of running it now (aq queue run NAME --detach) |
+| `--production-dataset` | With --engine production: train on this dataset instead of ml/datasets/full_dataset.csv |
 | `--objective` | With --engine production: the ranking objective |
 | `--memory-profile` | With --engine production: the trainer's profile |
 | `--project-ledger` | Also count the trials in the project's ledger and seal the project's holdout window |
@@ -2587,7 +2676,7 @@ aq dataset leakage [-h] [--target TARGET] [--json] file
 The installed model stack (owner research): what is installed, how its IC decays by class/year, what it uses, a lab baseline
 
 ```text
-aq stack [-h] {inspect,decay,attrib,lab-baseline} ...
+aq stack [-h] {inspect,diagnose,decay,attrib,lab-baseline} ...
 ```
 
 #### `aq stack inspect`
@@ -2601,6 +2690,22 @@ aq stack inspect [-h] [--ml-dir ML_DIR] [--json]
 | Flag | Meaning |
 |---|---|
 | `--ml-dir` | Another model folder, e.g. ml/versions/&lt;id&gt; |
+| `--json` | Print JSON instead of text |
+
+#### `aq stack diagnose`
+
+Each model's training record: the chosen epoch, the dates early stopping read, SWA, the train-validation gap; selection noise; whether the regime experts reach a trade
+
+```text
+aq stack diagnose [-h] [--ml-dir ML_DIR] [--version DIR] [--epoch-ic CSV] [--out FILE] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--ml-dir` | The installed model folder (default ml/) |
+| `--version` | Also a trained version folder (repeatable) |
+| `--epoch-ic` | An epoch_daily_ic.csv: how often a resample of the dates picks the same epoch |
+| `--out` | Also write the JSON here |
 | `--json` | Print JSON instead of text |
 
 #### `aq stack decay`

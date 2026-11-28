@@ -30,6 +30,8 @@ import AetherFormal.ModelBookGuard
 import AetherFormal.NoTradeBand
 import AetherFormal.PaperLossGuard
 import AetherFormal.MultiAssetRules
+import AetherFormal.StackRules
+import AetherFormal.StackDiagnostics
 import AetherFormal.WindowIndex
 import AetherFormal.Kelly
 import AetherFormal.InverseVolShare

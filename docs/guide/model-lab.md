@@ -49,10 +49,20 @@ print(record["trials_n"], lab.render_eval(report).splitlines()[1])   # N, then t
 | `mlp` | `AetherNet`, the project's feed-forward network | Yes |
 | `multitask` | `AetherNetMultiTaskHorizons`, the network the multitask trainer installs: rank and direction heads over several horizons | Yes |
 | `tcn` | `AetherNetSequenceMultiTaskHorizons`, the causal convolutional network the sequence trainer installs | Yes |
+| `moe` | The multitask network with its rank heads as a mixture of experts: K linear experts per head, mixed by a learned softmax gate, trained with a load-balance term (`lab.moe_heads`) | Yes |
 
 The neural templates import the classes from `lab.architectures`, the same module the production trainers use. A lab model is therefore trained on exactly the code that production trains. Without torch (`pip install "aether-quant[train]"`), `aq lab train` says so and the `linear` template still runs.
 
-A model's `config.toml` sets its features, target, loss, epochs, learning rate, patience and seeds. `lab.toml` holds the lab's defaults, and `--set train.lr=3e-4` overrides either for one run. The losses are the production ranking objectives: `mse`, `soft_spearman`, `listnet`, `ic_pearson`, `ls_sharpe`, `class_balanced` and `cost_aware`.
+A model's `config.toml` sets its features, target, loss, epochs, learning rate, patience and seeds. `lab.toml` holds the lab's defaults, and `--set train.lr=3e-4` overrides either for one run. The losses are the production ranking objectives: `mse`, `soft_spearman`, `listnet`, `ic_pearson`, `ls_sharpe`, `class_balanced` and `cost_aware`. `train.optimizer` is `adam`, `adamw`, `radam` (decoupled decay), `radam_lookahead` or `sam_adamw` (sharpness-aware: two passes per step, about twice the time).
+
+### Training that selects on enough dates
+
+A lab run early-stops on the daily rank IC of every validation date. The production trainers used to read one date in twenty, about 19 on a year, and their chosen epochs moved with which 19 dates those were (V6.7.2, `aq stack diagnose`). Two settings guard against picking a lucky epoch:
+
+- `train.early_stop_smoothing_epochs = 3` compares the mean of the last three epochs.
+- `train.swa = "around_best"` averages the weights of the epochs within `train.swa_half_width` of the best one. The average is kept only when its validation IC is at least the best epoch's, and the log says which won.
+
+The production trainers take the same settings in `config.json`: `early_stop_metric = "rank_ic"` (daily), `early_stop_heads` (the heads the book trades), `swa.mode = "around_best"`, and `log_epoch_daily_ic` (writes `epoch_daily_ic.csv`, which `aq stack diagnose --epoch-ic` turns into the selection noise). They also take `residual`, `moe` and the optimizers above. Every new key defaults to the old behaviour.
 
 ## Judging a model
 
@@ -98,8 +108,10 @@ aq overfit dsr --returns returns.csv --trials 50 --trial-variance 0.3
 In a checkout of Aether Quant with its private `ml/` folder:
 
 - `aq stack inspect` shows the installed models, their heads, windows, metrics and pins.
+- `aq stack diagnose --version ml/versions/<id>` shows what early stopping chose and on how many dates, SWA, and the train-against-validation IC gap per head, and whether the regime experts can reach a trade.
 - `aq stack decay --by class` shows the rolling IC of the live blend by asset class and year, outside the holdout window.
 - `aq stack lab-baseline --lab mylab` registers the installed blend as a lab run, so `aq lab compare` sets a lab model against production on the same rows.
-- `aq lab train x --engine production --production-kind tcn` runs the real trainers on the project dataset and files their output as a lab run.
+- `aq lab train x --engine production --production-kind tcn` runs the real trainers on the project dataset and files their output as a lab run; `--production-config` and `--production-dataset` train a variant config or dataset.
+- `aq cycle retrain --procedure stack --config-overlay patch.json` retrains the whole stack with a JSON merge patch on `config.json`, and `aq cycle retrain --verify RUN_ID` lists any walk-forward window that lacks a trainer's model.
 - `--project-ledger` counts the trials in the project's ledger as well, and seals the project's holdout window (`config.json`).
 - `aq trials count` prints the project's N, and `aq trials dsr` prints the Sharpe a new candidate must beat.

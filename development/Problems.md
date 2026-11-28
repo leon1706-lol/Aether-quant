@@ -2,7 +2,7 @@
 
 Every bug and infrastructure issue found in this codebase, oldest first, with how it was fixed or why it stayed open. Numbers never change, because code and docs cite them; #73-76 don't exist, #88's first entry is #88a, and #112 appears twice (the second is marked).
 
-**Entries:** <!--fact:problems.total-->419<!--/fact--> up to #<!--fact:problems.last-->422<!--/fact-->: <!--fact:problems.fixed-->383<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->17<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->20<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
+**Entries:** <!--fact:problems.total-->435<!--/fact--> up to #<!--fact:problems.last-->438<!--/fact-->: <!--fact:problems.fixed-->396<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->17<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->23<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
 
 **Open now** (each needs a broker key, a forward record, a Codespace or the laptop):
 
@@ -2517,3 +2517,149 @@ R-INSTALL3 kept the installed models: on 2023-07-01..2026-11-02 g0007's ml_a1 ha
 **Fix:** they moved unchanged to `lab/architectures.py`, `lab/losses.py` and `lab/training_utils.py`; `train.py` re-exports every name, so the trainers, their tests and saved artifacts are untouched. `aether_quant.lab` exports them lazily, so the library still imports without torch, and the model lab trains on exactly these classes. They now ship in the wheel, so they moved from the trading system's AGPL-3.0 to the library's Apache-2.0 (REUSE.toml, LICENSING.md).
 
 **Verification:** the trainer suites pass through the re-exports; `tests/test_architectures.py` checks each export against the numpy forward pass; `tests/test_aether_quant_api.py` keeps torch out of the library import; the artifact pins verify.
+
+### 423. Early stopping picked the shipped epoch on about 19 dates, watching a head the book does not trade (V6.7.2)
+🟢 `fixed` · 8/10
+
+**Problem:** both trainers early-stopped on `rank_ic_non_overlapping`: the validation IC of one date in twenty, 19 dates on the 2022-23 split. The installed sequence model's monitored IC moved between −0.09 and +0.06 from epoch to epoch, it shipped epoch 9 at −0.021, and every model shows a train-against-validation `rank_20d` gap of 0.33 to 0.39 (`aq stack diagnose`). The monitor read `rank_20d` alone, while `ml_a1` also averages `rank_5d` and `ml_a2`/`ml_a3` are the `sector_neutral_rank_20d` head.
+
+**Fix:** `lab/training_utils.EarlyStopMonitor`, shared by both trainers. `early_stop_metric: "rank_ic"` reads every validation date (it was already accepted), `early_stop_heads` averages the heads a table trades, and `log_epoch_daily_ic` writes `epoch_daily_ic.csv` for `stack_diagnostics.selection_noise`. Every key defaults to the old behaviour; R-STACK1's F trials (S01, M01) carry them.
+
+**Verification:** `tests/test_training_utils.py` (the monitor, its keys and its smoothing), `tests/test_train_sequence.py` and `tests/test_train_multitask.py` (a run records the heads and writes the daily log; an interrupted run resumes it identically); the plumbing smoke trained all 23 R-STACK1 configurations.
+
+### 424. SWA never averaged anything, and would have replaced the early-stopped weights unchecked (V6.7.2)
+🟢 `fixed` · 6/10
+
+**Problem:** `swa.start_epoch_fraction` 0.7 starts averaging at epoch 42 of 60 (84 of 120), and early stopping always ended the run first: `epochs_averaged` is 0 in the installed models and in every g0007 window. Had it run, the average would have replaced the best epoch's weights without being checked.
+
+**Fix:** `SwaController` with `swa.mode: "around_best"` (default `"fixed"`, unchanged) averages the epochs within `half_width` of the best one (`EpochStateWindow`, `neighbourhood_average`) and keeps the average only if its validation metric is at least the best epoch's; the window is saved in the checkpoint. The lab takes the same choice as `train.swa`.
+
+**Verification:** `tests/test_training_utils.py` (both modes, kept and rejected, resumed), the trainers' v672 runs, `tests/test_trainer.py` (the lab, deterministic kept and rejected cases).
+
+### 425. A walk-forward window was trusted without its sequence model (V6.7.2)
+🟢 `fixed` · 6/10
+
+**Problem:** g0007's `window_4` holds a sequence `checkpoint.pt` but no sequence model, metrics or `.failed` marker: its trainer timed out before #408's markers existed, the hand audit of #408 missed it, and a resumed walk-forward loads any window with a `window_result.json`. A trainer that exits 0 without writing anything also left no trace.
+
+**Fix:** `train.window_missing_trainers` checks each enabled trainer's model and metrics, and `_load_walk_forward_window_result` retries a window that lacks them; an exit 0 that wrote nothing leaves `<trainer>.skipped`, which counts as accounted for. `aq cycle retrain --verify RUN_ID` lists every window with a failed or missing trainer and exits 1 (on g0007 it finds exactly `window_4`).
+
+**Verification:** `tests/test_train_pipeline_runtime.py`, `tests/test_cycle_retrain.py` (`--verify` over eleven windows, a skip record, a failed marker), `tests/test_aq_cycle_cli.py`.
+
+### 426. A stack retrain could not train a changed recipe, and `aq cycle retrain` dropped `--run-id` (V6.7.2)
+🟢 `fixed` · 6/10
+
+**Problem:** every stack stage read the repo's `config.json` (`train.py` had no `--config-path`), so a recipe could only be retrained by editing the installed config; and `aq cycle retrain` never passed `--run-id` to the script.
+
+**Fix:** `aq cycle retrain --config-overlay PATH` applies a JSON merge patch (`stack_round.merge_patch`, RFC 7386) once into the run's own `config.json`, which every trainer and the walk-forward read (`train.py --config-path`, `research_cycle.stack_plan(config_path=)`); the overlay is part of the procedure hash and of the resume record. `--run-id` and `--estimate` with an overlay pass through.
+
+**Verification:** `tests/test_cycle_retrain.py`, `tests/test_research_cycle.py`, `tests/test_aq_cycle_cli.py`, `tests/test_train_pipeline_runtime.py`.
+
+### 427. The lab's production engine trained only the repo's config and dataset (V6.7.2)
+🟢 `fixed` · 3/10
+
+**Problem:** `aq lab train --engine production` passed only the seed, objective, profile and resume to the trainer, so a variant recipe or dataset could not be judged in the lab.
+
+**Fix:** `--production-config` and `--production-dataset`, passed as the trainer's `--config-path` and `--dataset-path` and recorded in `run.json`. The lab also gained the `moe` template, the new optimizers (SAM takes its second pass through `optimizer_step`) and `train.swa`.
+
+**Verification:** `tests/test_aq_lab_cli.py`, `tests/test_trainer.py`, `tests/test_spec.py`, `tests/test_model_templates.py`.
+
+### 428. The mixture of experts never reaches a traded position (V6.7.2, R-DIAG1)
+🔴 `closed` · 7/10
+
+**Problem:** the owner asked whether a weak mixture of experts holds the model book back. The four regime experts and the gate (`moe/`) feed only the legacy direction probability, and the shipped config trades a weights file, so `main.py` returns before the member book and the legacy signal: no expert or gate output moves a position. The book trades `ml_a1`, the sequence network's rank heads.
+
+**Fix:** no code change to the legacy mixture (retiring it is an owner decision, rule 9). `aq stack diagnose` and `stack_diagnostics.legacy_moe_reachability` state the reach for any config, and the mixture that can feed the book was tested where it would act: as learned and asset-class gated rank heads inside the networks (R-STACK1 S13, S14, M06, M07). On the selection window the hand-written gate is healthy (entropy 0.785, no expert dominates) and the experts' direction probabilities rank the 20-session return at IC 0.012 to 0.060; the network the book trades is the weak one (g0007 sequence class-mean IC 0.002, multitask 0.05 to 0.09).
+
+Retrained on P2 (`v672_research.py experts`), the experts change little: bullish 0.049 against 0.038 installed, bearish 0.027 against 0.027, sideways 0.020 against 0.017, volatility 0.015 against 0.039 (each set scored on rows its own scaler wrote; a first version scored the installed experts on g0007's scaling).
+
+**Verification:** `ml/evaluation/v672/diagnosis.json` (vault ee7ab104), `diagnosis_experts.json`, `tests/test_stack_diagnostics.py`, `development/research_results.md` "V6.7.2 R-DIAG1".
+
+### 429. A list of long runs needed a person to start each one, or a hand-written script (V6.7.2)
+🟢 `fixed` · 5/10
+
+**Problem:** the screen's 23 trainings had to run one after another on the 4 GB PC, each detached so a closed shell or the memory reaper would not stop it. That took a hand-written job runner and queue script outside the repo, and a stopped session lost its place unless the script skipped finished runs.
+
+**Fix:** `aq queue` (`retraining/run_queue.py`): `add` appends commands (after `--`, or one per line with `--from`), and `run --detach` starts a runner in its own process group that works the queue one run at a time, with a log per run. A failure is retried (`--retries`, default 1) and then recorded as failed while the queue goes on. A stopped queue reruns the run it was in and skips the finished ones, and `runner.json` refuses a second runner. A `--from` file keeps the backslashes of a Windows path (POSIX splitting had dropped them). `status`, `retry` and `remove` (asks first) round it out, and `--queue NAME` on `aq train`, `aq cycle retrain` and `aq lab train` queues that command instead of running it.
+
+**Verification:** `tests/test_run_queue.py` (order, retry, a command that cannot start, a stopped queue, a second runner, both platforms' pid check, detached start, the module entry point), `tests/test_aq_devtools.py` (every subcommand and the flag at the argv level), `tests/test_cli_help_surface.py`. Its first real use (R-STACK1-CONFIRM) found that a runner started with `DETACHED_PROCESS` gave each run a console window of its own, and closing that window stopped the run and the queue (0xC000013A). The runner now starts with a hidden console its runs inherit (`CREATE_NO_WINDOW`), and the queue was retried and resumed. Its second real use found that a runner kept its own copy of the queue and overwrote a run added or retried while another ran. The runner now reads the queue from disk before each run and before each result.
+
+### 430. No training, loss, optimizer, depth or mixture-of-experts change lifts the stack past its bar (V6.7.2, R-STACK1)
+🔴 `closed` · 7/10
+
+**Problem:** the owner asked whether better optimizers, losses, training, deeper networks or a rebuilt mixture of experts would make the models predict better.
+
+**Fix:** none survives. 23 counted trials on protocol P2 (the screen window 2022-01..2023-06, early stopping on 2021): no trial cleared all of the IC margin over F and C0, three non-negative classes and a t of 2. The nearest were M02 (multitask, stronger regularisation, 0.031, t 1.83) and S04 (sequence, the ls_sharpe loss, 0.039, t 1.37), and M06 (multitask, learned-gate MoE heads) had t 2.05 at 0.021, an artifact of the weekend rows that hold crypto only (0.71 on weekdays, where M02 has 1.18 and S04 1.54). Deeper and smaller networks both scored worse, and the training fixes changed nothing measurable on their own. R-STACK1-CONFIRM then trained F's seeds 1 and 2, as pre-registered. The three seeds of F score −0.008, −0.013 and 0.021 (sequence) and 0.016, −0.011 and −0.000 (multitask), so seed noise (about ±0.02) is as large as most differences between trials. The counted ensembles of those seeds score E_seq 0.002 (t 0.88) and E_mt 0.005 (t 1.05). With no winner, R-INSTALL4 had nothing to judge: no g0008 retrain, no Lean run, the installed models stay.
+
+**Verification:** `ml/evaluation/v672/screen_scores.json`, `screen_verdict.json` (PBO 0.75), 25 counted rows in `ml/evaluation/v672/trial_ledger.jsonl` (N 283); rules vault 3e651d2d before the first score, the screen verdict vault 3c333b60, the confirmation vault ed380586; `development/research_results.md` "V6.7.2 R-STACK1".
+
+### 431. The example models selected their epoch on too few dates as well (V6.7.2, R-EX1)
+🟢 `fixed` · 3/10
+
+**Problem:** the example models `aq models install` ships trained with the same early stopping as the production stack, so the generated project's models carried the same selection noise.
+
+**Fix:** R-EX1, pre-registered: both examples rebuilt as today and with daily early stopping on `rank_20d` and SWA around the best epoch. A new model replaces the old only at +0.01 backtest rank IC or more. The sequence example passed (0.141 against 0.126), so `scripts/build_example_models.py` now trains it that way by default (`ADOPTED`, used from the next release). The MLP example did not (0.177 against 0.178) and keeps today's recipe. Not counted in N: the examples never trade.
+
+**Verification:** `ml/evaluation/v672/ex1.json` and its recipe (vault record v672-experts-ex1), `tests/test_build_example_models.py` (the adopted recipe and `--recipe-overlay` reach the trainers), `tests/test_v672_research.py`.
+
+### 432. The owner installs S04 and M02 although no trial survived (V6.7.2, owner override)
+🟢 `fixed` · 7/10
+
+**Problem:** R-STACK1 and its confirmation ended without a winner, so the rules install nothing. On 2026-11-25 the owner chose to install the best-scoring change of each network: S04 (the sequence model with the long-short Sharpe loss, mean class IC 0.039) and M02 (the multitask model with lr 2e-4 and weight decay 0.05, 0.031). Both are single-seed scores inside F's seed spread of about 0.02; on weekdays their t is 1.54 and 1.18.
+
+**Fix:** the decision is recorded before any verification row is read (`ml/evaluation/v672/owner_override.json`, vault a423cee8): R-INSTALL4's IC, Sharpe-band and drawdown clauses are waived, the Lean run of the shipped 70/30 book must still complete with a clean engine log, and the numbers are computed and reported anyway. The recipes are installed, not the trial weights (trained to 2020-12): the stack is retrained as `v672_g0008`. `winner.json` keeps the rules' own result. `phase_v2.model_book.scores_dir` and `selection_scores_dir` (defaults: V6.6.9's) name where the installed score tables live, so the install points at new tables and V6.6.9's evidence stays as it is. `scripts/v672_install.py` replaces models, schemas, scaler, experts and dataset as one set (#382) before the Lean run, so that run loads the models it clears, and `restore` puts everything back. The training recipe in `config.json` is unchanged: a later stack retrain needs the overlay again.
+
+**Verification:** the retrain `v672_g0008` (12 windows, vault 3be7374d) early-stopped on 368 dates with a train-validation gap of 0.07 (sequence) and 0.12 (multitask), against 19 dates and 0.33 / 0.37 installed. On 2023-07..2026-11 its `ml_a1` beat the installed models' in bonds, crypto and forex but not equities (mean difference +0.021, bootstrap p05 −0.014: R-INSTALL4 (a) fails, reported only). Lean BT-S1 `2026-11-26_13-33-01`, with the models installed, completed with a clean engine log: Sharpe 0.563 against the pin's 0.571 (inside the noise band, floor 0.521), drawdown 8.8% against 9.4%; the long-window run `2026-11-26_14-07-07` (2019-01..2026-11) has 0.602 against 0.643. Installed 2026-11-26 (vault 9db4b301): the installed set rescores to the research tables exactly and the weights file matches the daily tool to 5e-9. The deflated-Sharpe N is now 284.
+
+### 433. A stack retrain run again under its own id restarted its walk-forward (V6.7.2)
+🟢 `fixed` · 6/10
+
+**Problem:** `aq cycle retrain --run-id X` run again on a stopped stack run skipped the finished stages but started a new walk-forward, because only `--resume` read the run's `walk_forward_run_id`. A stopped `aq queue` reruns its command as written, so the g0008 retrain would have redone windows 0-8 (about ten hours).
+
+**Fix:** a stack run whose folder already names a walk-forward continues it, as `--resume` does; an explicit `--resume-walk-forward` still wins.
+
+**Verification:** `tests/test_cycle_retrain.py::test_resume_continues_a_stopped_run_with_its_own_settings` (the same id again keeps the windows; an empty marker starts fresh). The g0008 queue entry was moved to `--resume` before the fix and resumed its own walk-forward on 2026-11-26.
+
+### 434. A model that stopped on one listed head recorded another (V6.7.2)
+🟢 `fixed` · 3/10
+
+**Problem:** with `early_stop_heads: ["sector_neutral_rank_20d"]` the multitask trainer stopped on that head but wrote `early_stop_metric: rank_20d_ic` and `early_stop_head: rank_20d` into its metrics, and no `early_stop_heads`. The g0008 and M02 records looked as if the recipe had not applied; only the epoch history showed it had.
+
+**Fix:** both trainers record the heads stopping watched: `early_stop_metric` joins them (`rank_20d+rank_5d_ic`), `early_stop_head` is the single listed head, and `early_stop_heads` is written whenever it is set. The default (no list) writes what it always did.
+
+**Verification:** `tests/test_train_multitask.py` and `tests/test_train_sequence.py` (the V6.7.2 recipe tests).
+
+### 435. The datasets an install moves aside were not ignored by git (V6.7.2)
+🟢 `fixed` · 4/10
+
+**Problem:** `scripts/v672_install.py` moves the replaced datasets to `ml/backups/pre_install_v672_datasets/` (about 1.5 GB), while `.gitignore` covered only `ml/backups/*.zip`. A `git add -A` would have committed them; the clean-checkout test's own `git add -A` hashed them into `.git/objects` (530 MB of loose objects, deleted by their hashes).
+
+**Fix:** `.gitignore` ignores every folder under `ml/backups/` as well as the zips.
+
+**Verification:** `git check-ignore` lists the four files, `git status` shows only the phase's 20 new source files untracked, and `scripts/clean_checkout_test.ps1` passes on the tree.
+
+### 436. `aq phase check` could never pass its README freshness check (V6.7.2)
+🟢 `fixed` · 2/10
+
+**Problem:** the check ran `scripts/readme_freshness.py` without its required `--since`, so it always failed with a usage error, whatever the README held.
+
+**Fix:** it passes the pinned run's day from `ml/evaluation/readme_lean_run.json` and reports the check as manual when no run is pinned (a fresh checkout).
+
+**Verification:** `tests/test_aq_devtools.py` (both cases, `aq_devtools.py` at 100%); on this tree it reads 11 blocks, 0 problems, against 2026-11-26.
+
+### 437. The example models read their training recipe from the project's config.json (V6.7.2)
+🟢 `fixed` · 4/10
+
+**Problem:** `scripts/build_example_models.py` starts from `config.json`'s trainer sections. When `config.json` adopted g0008's recipe (owner decision 2026-11-28), the next release would have trained the example MLP with M02's learning rate, weight decay and early stopping, which R-EX1 measured and did not adopt (#431).
+
+**Fix:** the builder pins the recipe R-EX1 measured (`PINNED`: learning rate, weight decay, early-stop metric and heads) before R-EX1's adopted change, and drops the calendar purge, so the project's stack recipe never reaches the examples.
+
+**Verification:** `tests/test_build_example_models.py` builds the example config from `config.json` with and without the adopted recipe and requires them equal.
+
+### 438. The legacy mixture of experts does not improve the book's ranks (V6.7.2, R-MOE1)
+🔴 `closed` · 5/10
+
+**Problem:** the owner asked whether the regime experts and their gate, which reach no trade (#428), could be wired into the decisions, after one fair test.
+
+**Fix:** none: R-MOE1, pre-registered (vault b446969d), scored the experts as main.py runs them (`model_weights.json`, the hand-written gate, no baseline) as `ml_m1` and combined it with g0008's `ml_a1` as `ml_x1` (the mean of the two daily ranks) in b03's `ml_a1` slot. Its IC test failed: `ml_x1` ranks worse than `ml_a1` in every class (equity 0.007 against 0.012, bonds 0.045 against 0.078, forex 0.085 against 0.089, crypto 0.120 against 0.123), bootstrap p05 −0.025; the experts alone reach 0.068 in forex and 0.074 in crypto, and below zero in equities and bonds. So no Lean run, and `phase_v2.model_book.legacy_moe` stays off. The offline book, reported only, was higher (Sharpe 0.686 against g0008's 0.605, bootstrap SE 0.038, the two blends' daily returns 0.995 correlated): more than the IC says, but offline books have beaten their Lean runs before.
+
+**Verification:** `ml/evaluation/v672/moe1/` (`rules.json`, `ic.json`, `book.json`, `verdict.json`, `offline_band.json`); 300 random rows match the live per-row path to 5e-7 (the files' six decimals), and the per-row gate rebuild wrote the same bytes; one counted row in `ml/evaluation/v672/trial_ledger.jsonl`, vault 08521957. The wiring (`installed_long_sources`, `v669_book.py scores`) ships tested and off. The deflated-Sharpe N is now 285.

@@ -56,6 +56,15 @@ def long_sources() -> dict[str, Path]:
     return paths
 
 
+def write_installed_long(scores: Path, selection: Path, *, legacy_moe: bool = False) -> None:
+    """The installed models' long tables beside their scores: the walk-forward tables up to the seam, the installed models' rows after it;
+    with the legacy mixture of experts on (R-MOE1), long_x1 too (the walk-forward ml_a1 to the seam, inst_x1 after it)."""
+    for name in TABLES:
+        rnd.combine_score_files(selection / f"{name}.csv", scores / f"inst_{name[-2:]}.csv", scores / f"long_{name[-2:]}.csv", last_selection=research.SELECTION[2])
+    if legacy_moe:
+        rnd.combine_score_files(selection / "ml_a1.csv", scores / "inst_x1.csv", scores / "long_x1.csv", last_selection=research.SELECTION[2])
+
+
 def cmd_rules(args) -> int:
     digest = rnd.write_rules(OUT, rnd.rules_payload(written=datetime.date.today().isoformat()))
     print(f"rules.json written; sha256 {digest}")
@@ -114,13 +123,20 @@ def cmd_scores(args) -> int:
         exports[kind] = (json.loads((ROOT / "ml" / model).read_text(encoding="utf-8")), json.loads((ROOT / "ml" / schema).read_text(encoding="utf-8")))
         names.update(exports[kind][1]["model_input_names"])
     # the sequence windows read 30 bars before the first scored row; start the read a quarter earlier
+    legacy_moe = rnd.legacy_moe_enabled(config)
+    if legacy_moe:
+        names.update(rnd.moe_dataset_columns(ROOT))
     dataset = read_dataset_columns(ROOT / "ml" / "datasets" / "full_dataset.csv", ["date", "ticker", *sorted(names)], start=args.context_start)
-    tables = research.installed_score_tables(dataset, exports, start=research.VERIFICATION[0], end=args.through or research.VERIFICATION[1], universe=research.universe_tickers(config))
-    SCORES.mkdir(parents=True, exist_ok=True)
+    end = args.through or research.VERIFICATION[1]
+    tables = research.installed_score_tables(dataset, exports, start=research.VERIFICATION[0], end=end, universe=research.universe_tickers(config))
+    if legacy_moe:
+        tables.update(rnd.installed_moe_tables(ROOT, config, dataset, tables["inst_a1"], start=research.VERIFICATION[0], end=end))
+    scores, selection = rnd.installed_score_dirs(ROOT, config)
+    scores.mkdir(parents=True, exist_ok=True)
     for name, table in tables.items():
-        table.sort_values(["date", "ticker"]).to_csv(SCORES / f"{name}.csv", index=False, lineterminator="\n", float_format="%.6f")
+        table.sort_values(["date", "ticker"]).to_csv(scores / f"{name}.csv", index=False, lineterminator="\n", float_format="%.6f")
         print(f"{name}: {len(table)} rows {table['date'].min()}..{table['date'].max()}, {table['ticker'].nunique()} tickers")
-    long_sources()
+    write_installed_long(scores, selection, legacy_moe=legacy_moe)
     return 0
 
 

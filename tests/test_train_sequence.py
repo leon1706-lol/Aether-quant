@@ -295,3 +295,45 @@ def test_each_r_loss1_objective_trains_the_sequence_model(monkeypatch, tmp_path,
     overrides = {"batch_mode": "cross_sectional"}
     code, export = _run_low(monkeypatch, tmp_path, ["--ranking-objective", objective, "--memory-profile", "low"], frame=frame, sequence_overrides=overrides, epochs=2)
     assert code == 0 and export is not None
+
+
+# V6.7.2: the fixed training (daily early stopping on the traded heads, SWA around the best epoch) and the new options
+
+
+_V672 = {"batch_mode": "cross_sectional", "early_stop_metric": "rank_ic", "early_stop_heads": ["rank_20d", "rank_5d"], "log_epoch_daily_ic": True,
+         "swa": {"enabled": True, "mode": "around_best", "half_width": 1}, "residual": True, "channels": [8, 8],
+         "moe": {"enabled": True, "gate": "learned", "experts": 2, "heads": ["rank_20d", "rank_5d"]}, "optimizer": "sam_adamw"}
+
+
+def test_the_v672_recipe_trains_exports_and_records_itself(monkeypatch, tmp_path):
+    code, export = _run_low(monkeypatch, tmp_path, ["--memory-profile", "low"], sequence_overrides=_V672, epochs=4)
+    assert code == 0 and isinstance(export["heads"]["rank_20d"], dict) and export["heads"]["rank_20d"]["type"] == "moe"
+    assert [layer["type"] for layer in export["trunk"]].count("residual_add") == 1
+    folder = tmp_path / "ml" / "versions" / "s1"
+    recipe = json.loads((folder / "sequence_training_metrics.json").read_text(encoding="utf-8"))["training_recipe"]
+    assert recipe["early_stop_heads"] == ["rank_20d", "rank_5d"] and recipe["swa"]["mode"] == "around_best" and recipe["residual"] and recipe["moe"]["experts"] == 2
+    assert json.loads((folder / "sequence_training_metrics.json").read_text(encoding="utf-8"))["early_stop_metric"] == "rank_20d+rank_5d_ic"
+    daily = pd.read_csv(folder / "epoch_daily_ic.csv")
+    assert set(daily["head"]) == {"rank_20d", "rank_5d"} and daily["epoch"].max() >= 1
+
+
+def test_an_interrupted_v672_run_resumes_with_its_swa_window_and_daily_log(monkeypatch, tmp_path):
+    import train_sequence
+
+    recipe = {**_V672, "optimizer": "radam_lookahead", "moe": None, "residual": False, "patience": 10}
+    _, whole = _run_low(monkeypatch, tmp_path / "whole", ["--memory-profile", "low"], sequence_overrides=recipe, epochs=4)
+    real_save = train_sequence.save_checkpoint
+
+    def save_then_stop(path, state):
+        real_save(path, state)
+        if state["epoch"] == 2:
+            raise RuntimeError("power cut")
+
+    monkeypatch.setattr(train_sequence, "save_checkpoint", save_then_stop)
+    code, _ = _run_low(monkeypatch, tmp_path / "cut", ["--memory-profile", "low"], sequence_overrides=recipe, epochs=4)
+    assert code == 1
+    monkeypatch.setattr(train_sequence, "save_checkpoint", real_save)
+    code, resumed = _run_low(monkeypatch, tmp_path / "cut", ["--memory-profile", "low", "--resume"], sequence_overrides=recipe, epochs=4)
+    assert code == 0 and resumed == whole
+    whole_daily = pd.read_csv(tmp_path / "whole" / "ml" / "versions" / "s1" / "epoch_daily_ic.csv")
+    assert pd.read_csv(tmp_path / "cut" / "ml" / "versions" / "s1" / "epoch_daily_ic.csv").equals(whole_daily)

@@ -178,7 +178,7 @@ REQUIRED_ARGS = {
     "lab new": "m --template linear", "lab train": "m", "lab show": "latest", "lab eval": "latest", "lab compare": "a b", "lab card": "latest",
     "lab sweep": "m --grid model.ridge=1,2", "lab explain": "latest", "lab ablate": "latest", "lab seeds": "latest", "lab export": "latest --name n",
     "dataset info": "d.csv", "dataset leakage": "d.csv", "trials add": "--trial-id t --role candidate --sharpe 0.1 --obs 10", "runs show": "r",
-    "runs diff": "a b", "release check": "v1.0.0",
+    "runs diff": "a b", "release check": "v1.0.0", "queue add": "q -- echo x", "queue run": "q", "queue retry": "q", "queue remove": "q",
 }
 
 # Every read command prints JSON with --json, every write has --dry-run (or --check), every deletion or loosening asks (--yes).
@@ -193,14 +193,15 @@ READ_COMMANDS = {
     "overfit hurdle", "overfit haircut", "overfit mintrl", "lab train", "lab runs", "lab show", "lab eval", "lab compare", "lab sweep", "lab explain",
     "lab ablate", "lab seeds", "lab export", "dataset build", "dataset info", "dataset leakage", "stack inspect", "stack decay", "stack attrib",
     "trials count", "trials list", "trials dsr", "runs list", "runs show", "runs diff", "api-diff", "release check", "health",
+    "stack diagnose", "queue status", "queue add",
 }
 WRITE_COMMANDS = {
     "models remove", "init", "train", "test", "backtest", "cycle daily", "cycle retrain", "cycle schedule", "docker up", "docker build", "docker down",
     "docker ps", "docker logs", "config set", "config preset", "lean set", "retrain", "trade-lock", "kill-switch", "render-lean-config", "live up",
     "live down", "docs cli", "hooks install", "hooks coverage", "commit", "ci local", "deps apply", "codespace stop", "codespace delete", "vault record",
-    "vault graph", "scaffold", "features build", "lab train", "dataset build", "trials add",
+    "vault graph", "scaffold", "features build", "lab train", "dataset build", "trials add", "queue add", "queue run", "queue retry", "queue remove",
 }
-CONFIRM_COMMANDS = {"clean", "trade-lock", "kill-switch", "live up", "coverage clean", "codespace delete", "users rotate", "users remove", "secrets delete"}
+CONFIRM_COMMANDS = {"clean", "trade-lock", "kill-switch", "live up", "coverage clean", "codespace delete", "users rotate", "users remove", "secrets delete", "queue remove"}
 EXEMPT = {
     "models install": "downloads into the cache after its sha256 check; aq models remove undoes it",
     "models score": "prints scores, or writes the --out file it names",

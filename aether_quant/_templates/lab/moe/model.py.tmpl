@@ -1,0 +1,11 @@
+"""{name}: the production multitask network with its rank heads as a mixture of experts (V6.7.2, lab.moe_heads): a shared trunk,
+then K linear experts per head mixed by a learned softmax gate, trained with a load-balance term so no single expert takes over.
+`residual = true` adds x + block(x) to every trunk layer whose width equals its input's.
+"""
+
+from lab.architectures import AetherNetMultiTaskHorizons
+
+
+def build(n_features, heads, *, hidden=(64, 64), dropout=0.1, experts=4, residual=False, balance_weight=0.01, **_):
+    moe = {"enabled": True, "gate": "learned", "experts": int(experts), "heads": list(heads), "balance_weight": float(balance_weight)}
+    return AetherNetMultiTaskHorizons(input_dim=n_features, hidden_layers=list(hidden), dropout=float(dropout), residual=bool(residual), moe=moe)

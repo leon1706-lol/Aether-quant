@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from script_loader import fake_module, load_script, run_script
@@ -13,6 +15,7 @@ def decide(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "OUT", tmp_path / "v669")
     (tmp_path / "ml" / "generations").mkdir(parents=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(module.rnd, "load_round_context", lambda root, sources, end=None: "ctx")
     monkeypatch.setattr(module.rnd, "check_freeze", lambda out: {"candidate": "b03"})
     monkeypatch.setattr(module, "artifact_problems", lambda ml_dir, path: [])
@@ -24,6 +27,9 @@ def decide(monkeypatch, tmp_path):
 
 def test_long_sources_name_the_combined_score_files(decide):
     assert {name: path.name for name, path in decide.long_sources().items()} == {"ml_a1": "long_a1.csv", "ml_a2": "long_a2.csv", "ml_a3": "long_a3.csv"}
+    assert decide.long_sources()["ml_a1"].parent == decide.ROOT / "ml" / "evaluation" / "v669" / "scores", "the default is the V6.6.9 install's"
+    (decide.ROOT / "config.json").write_text(json.dumps({"phase_v2": {"model_book": {"scores_dir": "ml/evaluation/v672/scores"}}}), encoding="utf-8")
+    assert decide.long_sources()["ml_a1"].parent == decide.ROOT / "ml" / "evaluation" / "v672" / "scores"
 
 
 def test_a_decision_is_written_as_ticker_and_weight(decide, tmp_path, capsys):

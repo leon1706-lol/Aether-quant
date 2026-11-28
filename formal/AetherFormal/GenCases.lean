@@ -35,6 +35,8 @@ import AetherFormal.Kelly
 import AetherFormal.InverseVolShare
 import AetherFormal.SharpeClauses
 import AetherFormal.BookGuards
+import AetherFormal.StackRules
+import AetherFormal.StackDiagnostics
 import Mathlib.Algebra.Order.Field.Rat
 import Mathlib.Data.Rat.Floor
 import Lean.Data.Json
@@ -1092,6 +1094,90 @@ def bookGuardsCases : Gen Json := do
                                ("class_gross", Json.arr grossBy.toArray)])]]
   return file "book_guards" ["AetherFormal/BookGuards.lean"] cases
 
+open StackRules in
+def stackRulesCases : Gen Json := do
+  let mut cases : List Json := []
+  for _ in [0:300] do
+    let ics ← genList 4 (optQd (-1) 1 8)
+    let nBars ← nextNat 3
+    let bars ← genList nBars (optQd (-1) 1 8)
+    let t ← optQd (-4) 4 6
+    let p05 ← optQd (-1) 1 6
+    let nonNeg ← nextNat 5
+    let se ← randQ 0 1 32
+    let cap ← pick [(1 : ℚ) / 20, 1 / 10]
+    let icPassed ← randBool
+    let completed := (← nextNat 6) != 0
+    let clean := (← nextNat 6) != 0
+    let sharpe ← optQd 0 1 6
+    let band : Option ℚ := if (← nextNat 8) == 0 then none else some (capBand se cap)
+    let dd ← optQd 0 1 6
+    let old ← optQd (-1) 1 6
+    let new ← optQd (-1) 1 6
+    let nEntries ← nextNat 6
+    let entryIcs ← genList nEntries (optQd (-1) 1 4)
+    let confirmed ← genList nEntries randBool
+    let entries := (List.range nEntries).zip (entryIcs.zip confirmed)
+    let n := (← nextNat 8) + 1
+    let starts ← genList n (nextNat n)
+    let jumps ← genList n randBool
+    let names := (← nextNat 5) + 2
+    let h1 ← genList names (randQ (-1) 1 4)
+    let h2 ← genList names (randQ (-1) 1 4)
+    let row ← nextNat names
+    let len := (← nextNat 5) + 2
+    let values ← genList len (randQ (-1) 1 8)
+    let draws := (← nextNat 4) + 2
+    let paths ← genList draws (genList len (nextNat len))
+    let means := paths.map (Exact.pathMean values)
+    let returns ← genList len (randQ (-1) 1 16)
+    let returns := if returns.all (· == returns.headD 0) then returns ++ [returns.headD 0 + 1 / 16] else returns
+    cases := cases ++ [Json.mkObj [
+      ("input", Json.mkObj [
+        ("class_ic", toJson (ics.map oqj)), ("bars", toJson (bars.map oqj)), ("hac_t", oqj t), ("p05", oqj p05), ("non_negative", toJson nonNeg),
+        ("se", qj se), ("cap", qj cap), ("ic_passed", toJson icPassed), ("completed", toJson completed), ("log_clean", toJson clean),
+        ("sharpe", oqj sharpe), ("band", oqj band), ("max_drawdown", oqj dd), ("old_ic", oqj old), ("new_ic", oqj new),
+        ("entries", toJson (entries.map (fun e => Json.mkObj [("id", toJson e.1), ("ic", oqj e.2.1), ("confirmed", toJson e.2.2)]))),
+        ("length", toJson n), ("starts", toJson starts), ("jumps", toJson jumps),
+        ("heads", toJson [h1.map qj, h2.map qj]), ("row", toJson row), ("values", toJson (values.map qj)), ("paths", toJson paths), ("returns", toJson (returns.map qj))]),
+      ("expected", Json.mkObj [
+        ("mean_class_ic", oqj (meanClass ics)), ("non_negative", toJson (nonNegative ics)), ("margin", toJson (marginOk (meanClass ics) bars)),
+        ("t_ok", toJson (tOk t)), ("survives", toJson (survives ics bars t)), ("ic_test", toJson (icTest p05 nonNeg)), ("band", qj (capBand se cap)),
+        ("install", toJson (install icPassed completed clean sharpe band dd)), ("adopt", toJson (exampleAdopt old new)),
+        ("winner", toJson (winner entries)), ("path", toJson (path n starts jumps)), ("table_score", qj (Exact.tableScore [h1, h2] row)),
+        ("mean", qj (Exact.valuesMean values)), ("p05", qj (Exact.percentile means 5)), ("p95", qj (Exact.percentile means 95)),
+        ("sharpe_sq", qj (Exact.sharpeSq returns 252)), ("sharpe_sign", toJson (decide (0 < Exact.valuesMean returns)))])]]
+  return file "stack_rules" ["AetherFormal/StackRules.lean"] cases
+
+open StackDiagnostics in
+def stackDiagnosticsCases : Gen Json := do
+  let mut cases : List Json := []
+  for _ in [0:200] do
+    let epochs := (← nextNat 4) + 1
+    let dates := (← nextNat 5) + 2
+    let matrix ← genList epochs (genList dates (randQ (-1) 1 8))
+    let draws := (← nextNat 4) + 1
+    let paths ← genList draws (genList dates (nextNat dates))
+    let nDates := (← nextNat 4) + 1
+    let width := (← nextNat 3) + 2
+    let mut days : List (List ℚ) := []
+    for _ in [0:nDates] do
+      if (← nextNat 3) == 0 then
+        let x ← randQ 0 1 8
+        days := days ++ [List.replicate width x]
+      else
+        days := days ++ [← genList width (randQ 0 1 8)]
+    let k := (← nextNat 3) + 2
+    let rows := (← nextNat 5) + 1
+    let gate ← genList rows (genList k (randQ 0 1 8))
+    cases := cases ++ [Json.mkObj [
+      ("input", Json.mkObj [("matrix", toJson (matrix.map (·.map qj))), ("paths", toJson paths), ("days", toJson (days.map (·.map qj))),
+                            ("gate", toJson (gate.map (·.map qj)))]),
+      ("expected", Json.mkObj [("wins", toJson (epochWins matrix paths)), ("flat_share", qj (flatShare days)),
+                               ("positive_rate", qj (positiveRate days.flatten)), ("utilisation", toJson ((utilisation gate k).map qj)),
+                               ("dominated_share", qj (dominatedShare gate))])]]
+  return file "stack_diagnostics" ["AetherFormal/StackDiagnostics.lean"] cases
+
 def all : List (String × Gen Json) :=
   [("order_gate", orderGate), ("hash_chain", hashChain), ("book_neutrality", bookNeutrality),
    ("book_construction", bookConstruction), ("risk_controls", riskControls), ("kill_switch", killSwitch),
@@ -1108,7 +1194,9 @@ def all : List (String × Gen Json) :=
    -- V6.6.10
    ("no_trade_band", noTradeBandCases), ("paper_loss_guard", paperLossGuardCases), ("multi_asset_rules", multiAssetRulesCases),
    ("window_index", windowIndexCases), ("kelly", kellyCases), ("inverse_vol_share", inverseVolShareCases), ("sharpe_clauses", sharpeClausesCases),
-   ("book_guards", bookGuardsCases)]
+   ("book_guards", bookGuardsCases),
+   -- V6.7.2
+   ("stack_rules", stackRulesCases), ("stack_diagnostics", stackDiagnosticsCases)]
 
 end AetherFormal.GenCases
 

@@ -627,8 +627,11 @@ def train_production(args: argparse.Namespace, lab_dir: Path) -> int:
     run_id = run_registry.new_run_id(f"production_{args.production_kind}")
     version = f"lab-{run_id}"
     seed = int((args.seeds or "7").split(",")[0])
+    config_path = getattr(args, "production_config", None)
+    dataset_path = getattr(args, "production_dataset", None)
     command = [sys.executable, trainer_script, "--version-id", version, "--seed", str(seed), "--memory-profile", args.memory_profile,
-               *(["--ranking-objective", args.objective] if args.objective else []), *(["--resume"] if args.resume and trainer_script == "train_sequence.py" else [])]
+               *(["--ranking-objective", args.objective] if args.objective else []), *(["--resume"] if args.resume and trainer_script == "train_sequence.py" else []),
+               *(["--config-path", str(config_path)] if config_path else []), *(["--dataset-path", str(dataset_path)] if dataset_path else [])]
     if args.dry_run:
         print(" ".join(command))
         return dev.EXIT_OK
@@ -639,7 +642,8 @@ def train_production(args: argparse.Namespace, lab_dir: Path) -> int:
     run_dir = lab_dir / "runs" / run_id
     shutil.copytree(source, run_dir / "production", dirs_exist_ok=True)
     run_registry.write_run(run_dir, {"model": f"production_{args.production_kind}", "template": "production", "status": "finished", "seeds": [seed],
-                                     "dataset": str(ROOT_DIR / "ml" / "datasets" / "full_dataset.csv"), "target": "target_rank_20d", "engine": trainer_script})
+                                     "dataset": str(dataset_path or ROOT_DIR / "ml" / "datasets" / "full_dataset.csv"), "target": "target_rank_20d", "engine": trainer_script,
+                                     "config": str(config_path or ROOT_DIR / "config.json")})
     print(f"run {run_id}: the trainer's outputs are in {run_dir / 'production'}; score them with aq stack lab-baseline --ml-dir {source}")
     return dev.EXIT_OK
 
@@ -707,10 +711,63 @@ def stack_inspect(ml_dir: Path) -> dict:
             "pins": artifact_problems(ml_dir, ml_dir / "artifact_pins.json") or "ok"}
 
 
+def stack_diagnose(ml_dir: Path, versions: list[Path], *, epoch_ic: Path | None, config: dict) -> dict:
+    """`aq stack diagnose` (V6.7.2): each model's training record (the chosen epoch, the dates early stopping read, SWA, the train-against-
+    validation IC gap per head), the selection noise of an `epoch_daily_ic.csv`, and whether the regime experts and gate can reach a trade."""
+    import pandas as pd
+
+    from evaluation import stack_diagnostics as sd
+
+    folders = [ml_dir, *versions]
+    models = {}
+    for folder in folders:
+        for name in ("sequence_training_metrics.json", "multitask_training_metrics.json"):
+            path = folder / name
+            if path.exists():
+                metrics = json.loads(path.read_text(encoding="utf-8"))
+                models[f"{folder.name}/{name.split('_')[0]}"] = {**sd.epoch_selection_report(metrics), "history": sd.monitored_history(metrics)}
+    result: dict[str, Any] = {"models": models, "reachability": sd.legacy_moe_reachability(config)}
+    if epoch_ic is not None:
+        long_form = pd.read_csv(epoch_ic)
+        result["selection_noise"] = {}
+        for head in sorted(long_form["head"].unique()):
+            matrix = sd.daily_ic_matrix(long_form, head)
+            chosen = int(matrix.mean(axis=1).idxmax())
+            result["selection_noise"][head] = sd.selection_noise(matrix, chosen_epoch=chosen)
+    return result
+
+
+def _render_diagnose(data: dict) -> str:
+    lines = []
+    for name, row in data["models"].items():
+        gap = (row["heads"].get("rank_20d") or {}).get("train_minus_validation")
+        lines.append(f"{name}: best epoch {row['best_epoch']} of {row['epochs_ran']}, early stop on {row['early_stop']['dates_per_epoch']} dates "
+                     f"({row['early_stop']['metric']}), rank_20d train-validation gap {gap if gap is None else round(gap, 3)}")
+    for head, noise in (data.get("selection_noise") or {}).items():
+        lines.append(f"selection noise {head}: the best epoch wins {noise['chosen_share']} of {noise['draws']} resamples, {noise['distinct_winners']} epochs ever win")
+    reach = data["reachability"]
+    lines.append("legacy experts reach a trade: " + ("yes" if reach["experts_reach_trades"] else "no (" + "; ".join(reach["reasons"]) + ")"))
+    return "\n".join(lines)
+
+
 def cmd_stack(args: argparse.Namespace) -> int:
     ml_dir = Path(args.ml_dir) if args.ml_dir else ROOT_DIR / "ml"
     if not ml_dir.is_dir():
         return _fail("no ml/ folder: the project's models are private; aq models lists the published examples")
+    if args.stack_command == "diagnose":
+        versions = [Path(path) for path in (args.version or [])]
+        missing = [str(path) for path in versions if not path.is_dir()]
+        if missing:
+            return _fail(f"no model folder at {', '.join(missing)}")
+        epoch_ic = Path(args.epoch_ic) if args.epoch_ic else None
+        if epoch_ic is not None and not epoch_ic.exists():
+            return _fail(f"no {epoch_ic}: a trainer writes epoch_daily_ic.csv with log_epoch_daily_ic set")
+        config = json.loads((ROOT_DIR / "config.json").read_text(encoding="utf-8"))
+        data = stack_diagnose(ml_dir, versions, epoch_ic=epoch_ic, config=config)
+        if args.out:
+            Path(args.out).write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+        dev.emit(data, args.json, _render_diagnose)
+        return dev.EXIT_OK
     if args.stack_command == "inspect":
         data = stack_inspect(ml_dir)
         dev.emit(data, args.json, lambda value: "\n".join([f"{value['ml_dir']}: {value['features']} model inputs, pins {value['pins'] if value['pins'] == 'ok' else 'FAILING: ' + '; '.join(value['pins'])}"]
@@ -1199,7 +1256,7 @@ def register(subparsers) -> None:
 
     new = lab_parser("new", "A model folder from a template: model.py, config.toml, a shape test", "aq lab new m1 --template tcn")
     new.add_argument("name")
-    new.add_argument("--template", required=True, choices=["mlp", "multitask", "tcn", "linear"], help="mlp, multitask, tcn (production networks) or linear (numpy)")
+    new.add_argument("--template", required=True, choices=["mlp", "multitask", "tcn", "linear", "moe"], help="mlp, multitask, tcn, moe (production networks; moe: rank heads as a mixture of experts) or linear (numpy)")
     new.add_argument("--force", action="store_true", help="Overwrite an existing model folder")
     train = lab_parser("train", "Train a model per seed; record the run, its out-of-sample scores, weights, pins and one ledger trial per seed",
                        "aq lab train m1", "aq lab train m1 --seeds 1,2,3 --folds annual", "aq lab train m1 --set train.lr=3e-4 --dry-run")
@@ -1210,6 +1267,9 @@ def register(subparsers) -> None:
     train.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN_ID", help="Continue a stopped run")
     train.add_argument("--engine", default="lab", choices=["lab", "production"], help="production: the real trainers on the project dataset (source checkout)")
     train.add_argument("--production-kind", default="multitask", choices=["multitask", "tcn"], help="With --engine production: which trainer")
+    train.add_argument("--production-config", default=None, metavar="PATH", help="With --engine production: train with this config instead of config.json")
+    train.add_argument("--queue", default=None, metavar="NAME", help="Append this lab run to queue NAME instead of running it now (aq queue run NAME --detach)")
+    train.add_argument("--production-dataset", default=None, metavar="PATH", help="With --engine production: train on this dataset instead of ml/datasets/full_dataset.csv")
     train.add_argument("--objective", default=None, help="With --engine production: the ranking objective")
     train.add_argument("--memory-profile", default="standard", choices=["standard", "low"], help="With --engine production: the trainer's profile")
     train.add_argument("--project-ledger", action="store_true", help="Also count the trials in the project's ledger and seal the project's holdout window")
@@ -1291,6 +1351,13 @@ def register(subparsers) -> None:
     sinspect = p_(stack_sub, "inspect", "Models, heads with their validation/backtest IC, inputs, pins", "aq stack inspect --json")
     sinspect.add_argument("--ml-dir", default=None, help="Another model folder, e.g. ml/versions/<id>")
     dev.add_json_flag(sinspect)
+    sdiag = p_(stack_sub, "diagnose", "Each model's training record: the chosen epoch, the dates early stopping read, SWA, the train-validation gap; selection noise; whether the regime experts reach a trade",
+               "aq stack diagnose", "aq stack diagnose --version ml/versions/v672_S01_s0 --epoch-ic ml/versions/v672_S01_s0/epoch_daily_ic.csv --json")
+    sdiag.add_argument("--ml-dir", default=None, help="The installed model folder (default ml/)")
+    sdiag.add_argument("--version", action="append", default=None, metavar="DIR", help="Also a trained version folder (repeatable)")
+    sdiag.add_argument("--epoch-ic", default=None, metavar="CSV", help="An epoch_daily_ic.csv: how often a resample of the dates picks the same epoch")
+    sdiag.add_argument("--out", default=None, metavar="FILE", help="Also write the JSON here")
+    dev.add_json_flag(sdiag)
     for name, help_text, example in (("decay", "Rolling and grouped IC of the live blend, with its half-life (never the holdout)", "aq stack decay --by year"),
                                      ("attrib", "Permutation importance of the inputs per asset class", "aq stack attrib --max-dates 40"),
                                      ("lab-baseline", "Register the installed stack's scores as a lab run, for aq lab compare", "aq stack lab-baseline --lab mylab")):

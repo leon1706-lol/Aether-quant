@@ -28,15 +28,19 @@ Research and audit tools (V6.4.3): one report for any signal, the probability of
         - candidate_pool
         - class_breadth
         - collect_trials
+        - combined_table
         - control_trials
         - crypto_cell
         - crypto_ic
         - daily_gap_breakdown
+        - daily_ic_matrix
         - daily_rank
         - daily_returns_for
         - dedupe
         - deflated_sharpe_from_inputs
         - deflation_inputs
+        - epoch_selection_report
+        - epoch_wins
         - equity_cell
         - evaluate_signal
         - factor_spanning
@@ -44,7 +48,9 @@ Research and audit tools (V6.4.3): one report for any signal, the probability of
         - fit_ridge_rank
         - fresh_sessions
         - gap_report
+        - gate_report
         - half_life
+        - head_dispersion
         - head_ic
         - horizon_forward_returns
         - ic_by_group
@@ -54,12 +60,15 @@ Research and audit tools (V6.4.3): one report for any signal, the probability of
         - ic_summary
         - ic_term_structure
         - identity_check
+        - information_funnel
         - install_verdict
         - installed_score_tables
         - is_eligible
         - label_shuffle_check
         - lag_onto
         - learning_curve
+        - legacy_moe_reachability
+        - legacy_moe_table
         - legacy_trials
         - liquid_mask_for_cell
         - load_ohlcv
@@ -70,7 +79,9 @@ Research and audit tools (V6.4.3): one report for any signal, the probability of
         - measured_annualization
         - mix_trials
         - model_settings
+        - monitored_history
         - nulls_for
+        - paired_block_bootstrap
         - passes_sharpe_clauses
         - path_config
         - period_report
@@ -93,15 +104,19 @@ Research and audit tools (V6.4.3): one report for any signal, the probability of
         - rung_attribution
         - score_sleeve
         - selection_gate
+        - selection_noise
         - session_rank_ic
         - sharpe
         - sharpe_at_sessions
+        - sharpe_band
         - sharpe_bootstrap_ci
         - signal_ic_t
         - single_feature_ic
         - slice_market
         - spread_after_costs
+        - stationary_bootstrap_indices
         - strategy_daily_returns
+        - table_ic_report
         - tail_nan_check
         - to_sessions
         - training_gap_report

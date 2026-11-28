@@ -5,10 +5,20 @@ The full record of every phase lives in the repository: [`development/Changelog.
 The latest phases, generated from that file by `aq docs sync`:
 
 <!-- AQ:CHANGELOG_LATEST_START -->
+- [Phase V6.7.2 — The model stack, diagnosed and retrained](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v672--the-model-stack-diagnosed-and-retrained)
 - [Phase V6.7.1 — CI repair, Dependabot, the `aq` CLI to 10/10, the model lab](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v671--ci-repair-dependabot-the-aq-cli-to-1010-the-model-lab)
 - [Phase V6.6.10 — Training on a 4 GB machine, resumable retrains, example models, one-command pipelines, more proofs, and no 70/30 flip](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v6610--training-on-a-4-gb-machine-resumable-retrains-example-models-one-command-pipelines-more-proofs-and-no-7030-flip)
-- [Phase V6.6.9 — The multi-asset model book back on the trusted path, an optimizer, a docs pass](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v669--the-multi-asset-model-book-back-on-the-trusted-path-an-optimizer-a-docs-pass)
 <!-- AQ:CHANGELOG_LATEST_END -->
+
+**6.7.2: the model stack under the microscope, and a run queue.**
+
+- **`aq queue`.** Queue long runs once (`aq queue add NAME -- COMMAND`, or `--queue NAME` on `aq train`, `aq cycle retrain`, `aq lab train`) and `aq queue run NAME --detach` trains them one after another in the background: a failure is retried and then recorded, a stopped queue continues where it was.
+- **`aq stack diagnose`.** A model's training record at a glance: the epoch early stopping chose and on how many dates, SWA, the train-against-validation IC gap per head, the selection noise of an `epoch_daily_ic.csv`, and whether the regime experts reach a trade.
+- **New training options (default off).** Early stopping on the daily IC of the heads you trade, SWA around the best epoch, RAdam, Lookahead and SAM, residual networks, and mixture-of-experts rank heads with a learned or an asset-class gate; the lab gained the `moe` template and `train.swa`.
+- **Retrain a changed recipe.** `aq cycle retrain --config-overlay patch.json` trains the whole stack on a JSON merge patch of `config.json`, and `--verify RUN_ID` lists any walk-forward window that lacks a model.
+- **An honest answer.** 25 pre-registered trials of training, losses, optimizers, depth and mixtures of experts improved nothing beyond seed noise; the write-up says where the stack loses information.
+- **New models, by the owner's choice.** The stack was retrained on the two best-scoring recipes and installed without passing the rules: it early-stops on 368 dates instead of 19 and ranks bonds, crypto and forex better, while the book's Lean Sharpe stayed level (0.563 against 0.571).
+- **The old mixture of experts, tested once.** Its four regime experts and their gate were scored the way the live code runs them and combined with the book's score; the combination ranked worse in every asset class, so it is not used. A switch to use it exists and is off.
 
 **6.7.1: a model lab, and an `aq` worth its rubric.**
 

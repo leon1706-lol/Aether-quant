@@ -29,6 +29,9 @@ def test_every_problem_is_named_at_once(tmp_path):
     assert any("template" in line for line in problems) and any("seeds" in line for line in problems) and any("train.epochs" in line for line in problems)
     with pytest.raises(ValueError, match="model.template"):
         spec.load_spec(tmp_path, overrides={"model": {"template": "rnn"}})
+    v672 = spec.validate(spec.merge(spec.DEFAULTS, {"train": {"optimizer": "lion", "swa": "tail", "swa_half_width": -1}}))
+    assert len(v672) == 3 and any("train.optimizer" in line for line in v672) and any("train.swa must" in line for line in v672), "V6.7.2"
+    assert spec.validate(spec.merge(spec.DEFAULTS, {"model": {"template": "moe"}, "train": {"optimizer": "sam_adamw", "swa": "around_best"}})) == []
 
 
 def test_overrides_parse_as_json_or_text():

@@ -700,7 +700,7 @@ def test_the_phase_check_marks_what_it_can_check(tmp_path, monkeypatch, run, cap
     (root / "docs" / "about" / "changelog.md").write_text("V9 highlights\n", encoding="utf-8")
     (root / "todo.md").write_text("V9\n", encoding="utf-8")
     (root / "scripts").mkdir()
-    for name in ("scorecard_pins.py", "library_gate.py"):
+    for name in ("scorecard_pins.py", "library_gate.py", "readme_freshness.py"):
         (root / "scripts" / name).write_text("", encoding="utf-8")
     vault = root / "Aether-quant-Obsidian-Vault"
     vault.mkdir()
@@ -716,11 +716,16 @@ def test_the_phase_check_marks_what_it_can_check(tmp_path, monkeypatch, run, cap
     assert checks["coverage 100%"]["status"] == "fail" and checks["CI of HEAD"]["status"] == "ok" and checks["Codespaces stopped"]["status"] == "fail"
     assert checks["vault handoff"]["status"] == "ok" and checks["clean tree"]["status"] == "ok"
     assert any(check["status"] == "manual" for check in checks.values())
+    assert checks["README freshness"]["status"] == "manual" and "<the pin's date>" in checks["README freshness"]["fix"], "no pin: nothing to date the blocks against"
+    (root / "ml" / "evaluation").mkdir(parents=True)
+    (root / "ml" / "evaluation" / "readme_lean_run.json").write_text(json.dumps({"run": "2026-11-26_13-33-01"}), encoding="utf-8")
     (root / "coverage-report").mkdir()
     (root / "coverage-report" / "coverage.json").write_text(json.dumps({"totals": {"percent_covered": 100}, "files": {}}), encoding="utf-8")
     monkeypatch.setattr(dev, "ci_runs", lambda sha: None)
     checks = {check["name"]: check for check in dev.phase_checks("V8", root)}
     assert checks["coverage 100%"]["status"] == "ok" and checks["Changelog phase"]["status"] == "fail" and checks["CI of HEAD"]["detail"] == "unknown"
+    assert checks["README freshness"]["status"] == "ok" and checks["README freshness"]["fix"] == "python scripts/readme_freshness.py --since 2026-11-26"
+    assert any(call[1:] == ["scripts/readme_freshness.py", "--since", "2026-11-26"] for call in run.calls), "the blocks are dated against the pin's day"
     monkeypatch.setattr(dev, "phase_checks", lambda version: [dev._check("a", "fail", "d", "f"), dev._check("b", "manual", "m")])
     monkeypatch.setattr(dev, "needs_checkout", lambda root=None: None)
     assert dev.cmd_phase(ns(version="V9", json=False)) == 3 and "✗ a: d  -> f" in capsys.readouterr().out
@@ -823,3 +828,78 @@ def test_a_test_file_is_never_overwritten(tmp_path):
     (tmp_path / "tests" / "test_kelly.py").write_text("", encoding="utf-8")
     code, actions = dev.scaffold_test("risk/kelly.py", group="risk", root=tmp_path)
     assert code == dev.EXIT_FAIL and actions == ["tests/test_kelly.py already exists"]
+
+
+# V6.7.2: `aq queue` and the `--queue NAME` flag, at the argv level
+
+
+def _aq(*argv):
+    import aq_cli
+
+    with pytest.raises(SystemExit) as exit_info:
+        aq_cli.main([str(arg) for arg in argv])
+    return exit_info.value.code
+
+
+def test_aq_queue_adds_runs_and_reports_them(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(dev, "QUEUE_ROOT", tmp_path / "queue")
+    assert _aq("queue", "status") == 0 and "no queues" in capsys.readouterr().out
+    assert _aq("queue", "add", "night", "--label", "first", "--", "aq", "train", "--walk-forward") == 0 and "queued r001: aq train --walk-forward" in capsys.readouterr().out
+    runs = tmp_path / "runs.txt"
+    runs.write_text("aq lab train m1\n# a note\naq lab train m2\n", encoding="utf-8")
+    assert _aq("queue", "add", "night", "--from", runs, "--dry-run") == 0 and capsys.readouterr().out.count("would queue") == 2
+    assert _aq("queue", "add", "night", "--from", runs, "--json") == 0 and len(json.loads(capsys.readouterr().out)["added"]) == 2
+    assert _aq("queue", "add", "night") == 2 and "name a command" in capsys.readouterr().err
+    assert _aq("queue", "add", "bad/name", "--", "x") == 2 and "a queue name is" in capsys.readouterr().err
+    assert _aq("queue", "status", "night") == 0 and "0 done, 0 running, 3 waiting" in capsys.readouterr().out
+    data = json.loads((capsys.readouterr(), _aq("queue", "status", "night", "--json"), capsys.readouterr().out)[2])
+    assert [run["label"] for run in data["runs"]] == ["first", "aq lab train m1", "aq lab train m2"] and data["runner_pid"] is None
+    assert _aq("queue", "status") == 0 and "queue night: 0 done" in capsys.readouterr().out
+    assert _aq("queue", "status", "missing") == 1 and "no queue missing" in capsys.readouterr().err
+    assert _aq("queue", "status", "--json") == 0 and json.loads(capsys.readouterr().out)[0]["name"] == "night"
+
+
+def test_aq_queue_runs_retries_and_removes(tmp_path, monkeypatch, capsys):
+    from retraining import run_queue
+
+    monkeypatch.setattr(dev, "QUEUE_ROOT", tmp_path / "queue")
+    _aq("queue", "add", "q1", "--", sys.executable, "-c", "print(1)")
+    _aq("queue", "add", "q1", "--", sys.executable, "-c", "import sys; sys.exit(5)")
+    capsys.readouterr()
+    assert _aq("queue", "run", "q1", "--dry-run", "--detach") == 0 and "2 runs left" in capsys.readouterr().out
+    assert _aq("queue", "run", "q1", "--retries", "0") == 1
+    assert _aq("queue", "retry", "q1", "--dry-run") == 0 and "would put back r002" in capsys.readouterr().out
+    assert _aq("queue", "retry", "q1", "r002") == 0 and "waiting again: r002" in capsys.readouterr().out
+    assert _aq("queue", "retry", "q1") == 0 and "nothing" in capsys.readouterr().out
+    started = []
+    monkeypatch.setattr(run_queue, "start_detached", lambda folder, retries, cwd: started.append(retries) or 77)
+    assert _aq("queue", "run", "q1", "--detach", "--retries", "2") == 0 and started == [2] and "pid 77" in capsys.readouterr().out
+    monkeypatch.setattr(run_queue, "runner_pid", lambda folder: 99)
+    assert _aq("queue", "run", "q1") == 1 and "already has a runner" in capsys.readouterr().err
+    assert _aq("queue", "remove", "q1", "--yes") == 1 and "stop it before removing" in capsys.readouterr().err
+    monkeypatch.setattr(run_queue, "runner_pid", lambda folder: None)
+    assert _aq("queue", "remove", "q1", "--dry-run") == 0 and "would delete" in capsys.readouterr().out
+    monkeypatch.setattr(dev, "confirm", lambda prompt, assume_yes: assume_yes)
+    assert _aq("queue", "remove", "q1") == 1 and (tmp_path / "queue" / "q1").exists()
+    assert _aq("queue", "remove", "q1", "--yes") == 0 and not (tmp_path / "queue" / "q1").exists()
+    _aq("queue", "add", "q2", "--", sys.executable, "-c", "print(2)")
+    assert _aq("queue", "run", "q2") == 0
+
+
+def test_the_queue_flag_queues_the_command_instead_of_running_it(tmp_path, monkeypatch, capsys):
+    from retraining import run_queue
+
+    monkeypatch.setattr(dev, "QUEUE_ROOT", tmp_path / "queue")
+    assert _aq("cycle", "retrain", "--host", "local", "--procedure", "stack", "--queue", "night", "--memory-profile", "low") == 0
+    assert "queued r001 in night" in capsys.readouterr().out
+    run = run_queue.load(tmp_path / "queue" / "night")["runs"][0]
+    assert run["command"][1:] == ["-m", "aq_cli", "cycle", "retrain", "--host", "local", "--procedure", "stack", "--memory-profile", "low"]
+    assert dev.queue_from_argv("night", ["train", "--walk-forward", "--queue=night"], python="py") == 0
+    assert run_queue.load(tmp_path / "queue" / "night")["runs"][1]["command"] == ["py", "-m", "aq_cli", "train", "--walk-forward"]
+    assert _aq("train", "--walk-forward", "--queue", "bad name") == 2 and "a queue name is" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", ["aq", "lab", "train", "m1", "--queue", "night"])
+    import aq_cli
+
+    with pytest.raises(SystemExit):
+        aq_cli.main()
+    assert run_queue.load(tmp_path / "queue" / "night")["runs"][2]["label"] == "aq lab train m1"

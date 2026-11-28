@@ -1280,7 +1280,8 @@
                 "start": "2025-07-01",
                 "end": "2026-11-02"
             },
-            "purge_label_horizon_days": 20
+            "purge_label_horizon_days": 20,
+            "purge_label_calendar_days": 28
         },
         "features": {
             "input_set": [
@@ -1642,6 +1643,11 @@
             "margin_source": "static"
         },
         "model_book": {
+            "scores_dir": "ml/evaluation/v672/scores",
+            "selection_scores_dir": "ml/cycle/retrain_v672_g0008/scores",
+            "legacy_moe": {
+                "enabled": false
+            },
             "candidate_path": "ml/target_weights_candidate.json",
             "artifact_pins_path": "ml/artifact_pins.json"
         },
@@ -1654,7 +1660,7 @@
         "target_weights": {
             "enabled": true,
             "weights_path": "ml/target_weights.csv",
-            "weights_sha256": "71f9fb7b6809d48a4a4adc193b05b5683d97068fecdb65bae09b9ddb38dd0ad6",
+            "weights_sha256": "443e0afd57bbfd1dc861c588d7f860b4bca118538001213b189fbed7ffb0dee7",
             "uses_model": true,
             "source": "file",
             "min_weight_change": 0.002,
@@ -2212,8 +2218,8 @@
                 "dropout": 0.25,
                 "activation": "relu",
                 "normalization": "layernorm",
-                "learning_rate": 0.0007,
-                "weight_decay": 0.01,
+                "learning_rate": 0.0002,
+                "weight_decay": 0.05,
                 "batch_size": 64,
                 "epochs": 120,
                 "patience": 24,
@@ -2226,7 +2232,7 @@
                 "volatility_loss_weight": 0.15,
                 "direction_loss_weight": 0.05,
                 "consistency_loss_weight": 0.2,
-                "early_stop_metric": "rank_ic_non_overlapping",
+                "early_stop_metric": "rank_ic",
                 "horizon_heads": {
                     "direction_5d": {
                         "enabled": true,
@@ -2267,7 +2273,9 @@
                 "lr_min_factor": 0.05,
                 "swa": {
                     "enabled": true,
-                    "start_epoch_fraction": 0.7
+                    "start_epoch_fraction": 0.7,
+                    "mode": "around_best",
+                    "half_width": 2
                 },
                 "batch_mode": "cross_sectional",
                 "cross_sectional_batch_dates": 4,
@@ -2282,6 +2290,9 @@
                     "enabled": true
                 },
                 "early_stop_head": "rank_20d",
+                "early_stop_heads": [
+                    "sector_neutral_rank_20d"
+                ],
                 "early_stop_smoothing_epochs": 3,
                 "label_noise_std": 0.0
             },
@@ -2312,7 +2323,7 @@
                 "volatility_loss_weight": 0.15,
                 "direction_loss_weight": 0.05,
                 "consistency_loss_weight": 0.2,
-                "early_stop_metric": "rank_ic_non_overlapping",
+                "early_stop_metric": "rank_ic",
                 "horizon_heads": {
                     "direction_5d": {
                         "enabled": true,
@@ -2353,13 +2364,15 @@
                 "lr_min_factor": 0.05,
                 "swa": {
                     "enabled": true,
-                    "start_epoch_fraction": 0.7
+                    "start_epoch_fraction": 0.7,
+                    "mode": "around_best",
+                    "half_width": 2
                 },
                 "batch_mode": "cross_sectional",
                 "cross_sectional_batch_dates": 4,
                 "min_cross_sectional_group_size": 20,
                 "ranking_loss": {
-                    "objective": "soft_spearman",
+                    "objective": "ls_sharpe",
                     "temperature": 0.05,
                     "listnet_temperature": 0.1,
                     "mse_anchor_weight": 0.1
@@ -2368,6 +2381,10 @@
                     "enabled": true
                 },
                 "early_stop_head": "rank_20d",
+                "early_stop_heads": [
+                    "rank_20d",
+                    "rank_5d"
+                ],
                 "early_stop_smoothing_epochs": 3,
                 "normalization": "layernorm",
                 "label_noise_std": 0.0

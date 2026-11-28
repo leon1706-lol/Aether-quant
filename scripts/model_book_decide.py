@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import sys
 from pathlib import Path
 
@@ -30,7 +31,8 @@ OUT = ROOT / "ml" / "evaluation" / "v669"
 
 
 def long_sources() -> dict[str, Path]:
-    return {name: OUT / "scores" / f"long_{name[-2:]}.csv" for name in ("ml_a1", "ml_a2", "ml_a3")}
+    """The installed tables' long files, ml_a1's slot on ml_x1 while `phase_v2.model_book.legacy_moe` is on (V6.7.2, R-MOE1)."""
+    return rnd.installed_long_sources(ROOT, json.loads((ROOT / "config.json").read_text(encoding="utf-8")))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -6,6 +6,40 @@ from evaluation.model_audit import audit_trial_ids, feature_group_ic, fundamenta
 from evaluation.walk_forward_linear import fama_macbeth_ridge, monthly_slope
 from features.training_splits import annual_windows, assign_split, assign_split_series, centred_label, purge_label_overlap, purge_label_overlap_calendar, purged_embargoed_folds, rank_inputs
 from portfolio.signal_construction import build_table, residualise_signal
+from retraining.run_queue import (
+    add as queue_add,
+)
+from retraining.run_queue import (
+    load as load_queue,
+)
+from retraining.run_queue import (
+    next_run as queue_next_run,
+)
+from retraining.run_queue import (
+    pid_alive,
+    run_queue,
+)
+from retraining.run_queue import (
+    read_commands as read_queue_commands,
+)
+from retraining.run_queue import (
+    recover as queue_recover,
+)
+from retraining.run_queue import (
+    retry as queue_retry,
+)
+from retraining.run_queue import (
+    runner_pid as queue_runner_pid,
+)
+from retraining.run_queue import (
+    save as save_queue,
+)
+from retraining.run_queue import (
+    start_detached as start_queue_detached,
+)
+from retraining.run_queue import (
+    summary as queue_summary,
+)
 from retraining.run_resume import done_steps, find_resumable, is_finished, list_runs, mark_done, render_runs, start_record, update_record
 from retraining.slicing import (
     MemoryProfile,
@@ -20,6 +54,18 @@ from retraining.slicing import (
 )
 
 __all__ = [
+    "load_queue",
+    "pid_alive",
+    "queue_add",
+    "queue_next_run",
+    "queue_recover",
+    "queue_retry",
+    "queue_runner_pid",
+    "queue_summary",
+    "read_queue_commands",
+    "run_queue",
+    "save_queue",
+    "start_queue_detached",
     "MemoryProfile",
     "annual_windows",
     "assign_split",

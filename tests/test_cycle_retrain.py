@@ -541,6 +541,12 @@ def test_resume_continues_a_stopped_run_with_its_own_settings(tmp_path, monkeypa
     assert "resuming rR (walk-forward walk-forward-abc)" in capsys.readouterr().out
     assert main(["--resume", "rR"]) == 0 and main(["--resume", "nope"]) == 1
     assert "nothing to resume" in capsys.readouterr().err
+    seen.clear()
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rR", "--memory-profile", "low", "--score-end", "2023-06-30"]) == 0
+    assert seen["resume_walk_forward"] == "walk-forward-abc", "the same run id again (a queue's rerun) keeps the finished windows"
+    (tmp_path / "retrain_rR" / "walk_forward_run_id").write_text("\n", encoding="utf-8")
+    seen.clear()
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rR"]) == 0 and seen["resume_walk_forward"] is None
 
 
 def test_resume_picks_the_newest_unfinished_run_and_needs_a_host_otherwise(tmp_path, monkeypatch):
@@ -589,3 +595,95 @@ def test_a_resume_with_its_settings_but_no_record_yet_starts_the_run(tmp_path, m
     monkeypatch.setattr(cycle_retrain, "run_stages", lambda stages, acts, state_path: None)
     assert main(["--host", "local", "--procedure", "stack", "--run-id", "fresh", "--on-codespace", "--resume", "fresh"]) == 0
     assert "no resume record for fresh yet: starting it" in capsys.readouterr().out and (tmp_path / "retrain_fresh" / "resume.json").exists()
+
+
+# V6.7.2: a stack run with a config overlay, and the walk-forward check
+
+
+def test_an_overlay_is_merged_once_into_the_runs_own_config(tmp_path):
+    import cycle_retrain
+
+    base = tmp_path / "config.json"
+    base.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"channels": [32, 32], "epochs": 60}}}}), encoding="utf-8")
+    patch = tmp_path / "patch.json"
+    patch.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"channels": [16, 16], "epochs": None}}}}), encoding="utf-8")
+    run_dir = tmp_path / "retrain_r1"
+    written, overlay = cycle_retrain.write_overlay_config(run_dir, patch, base=base)
+    assert json.loads(written.read_text(encoding="utf-8")) == {"phase_v2": {"retraining": {"sequence_training": {"channels": [16, 16]}}}}
+    assert overlay["phase_v2"]["retraining"]["sequence_training"]["channels"] == [16, 16]
+    patch.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"channels": [8]}}}}), encoding="utf-8")
+    again, _ = cycle_retrain.write_overlay_config(run_dir, patch, base=base)
+    assert json.loads(again.read_text(encoding="utf-8"))["phase_v2"]["retraining"]["sequence_training"]["channels"] == [16, 16], "a resumed run keeps its config"
+    patch.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match="a JSON object"):
+        cycle_retrain.write_overlay_config(tmp_path / "other", patch, base=base)
+
+
+def test_a_stack_run_with_an_overlay_passes_its_config_and_a_new_procedure_hash(tmp_path, monkeypatch, capsys):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "ROOT", tmp_path)
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path / "ml" / "cycle")
+    monkeypatch.setattr(cycle_retrain, "ram_preflight", lambda host, **kwargs: {"ok": True, "reason": "fits"})
+    (tmp_path / "config.json").write_text(json.dumps({"a": 1}), encoding="utf-8")
+    patch = tmp_path / "patch.json"
+    patch.write_text(json.dumps({"b": 2}), encoding="utf-8")
+    seen = {}
+
+    def actions(name, procedure, **kwargs):
+        seen.update(procedure=procedure, **kwargs)
+        return {stage: (lambda stage=stage: stage) for stage in cycle_retrain.stack_stages()}
+
+    monkeypatch.setattr(cycle_retrain, "stack_actions", actions)
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rO", "--config-overlay", str(patch)]) == 0
+    assert seen["config_path"] == "ml/cycle/retrain_rO/config.json" and seen["procedure"]["config_overlay"] == {"b": 2}
+    assert json.loads((tmp_path / "ml" / "cycle" / "retrain_rO" / "config.json").read_text(encoding="utf-8")) == {"a": 1, "b": 2}
+    assert json.loads((tmp_path / "ml" / "cycle" / "retrain_rO" / "resume.json").read_text(encoding="utf-8"))["config_overlay"] == str(patch)
+    outside = tmp_path.parent / f"{tmp_path.name}_state"
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", outside)
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rP", "--config-overlay", str(patch)]) == 0
+    assert seen["config_path"] == str(outside / "retrain_rP" / "config.json"), "a run folder outside the repo is named in full"
+
+
+def test_the_estimate_reads_the_overlaid_config(tmp_path, monkeypatch, capsys):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "ROOT", tmp_path)
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path / "ml" / "cycle")
+    (tmp_path / "config.json").write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"window_size": 30}}}}), encoding="utf-8")
+    patch = tmp_path / "patch.json"
+    patch.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"window_size": 60}}}}), encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(cycle_retrain, "memory_estimate", lambda dataset, config: seen.setdefault("window", json.loads(config.read_text(encoding="utf-8"))) and {"ok": 1})
+    assert main(["--estimate", "--config-overlay", str(patch)]) == 0
+    assert seen["window"]["phase_v2"]["retraining"]["sequence_training"]["window_size"] == 60
+
+
+def test_verify_lists_the_windows_with_a_failed_or_missing_trainer(tmp_path, monkeypatch, capsys):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "ROOT", tmp_path)
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path / "ml" / "cycle")
+    assert main(["--verify", "nope"]) == 2 and "no walk-forward yet" in capsys.readouterr().err
+    run_dir = tmp_path / "ml" / "cycle" / "retrain_r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "walk_forward_run_id").write_text("walk-forward-x\n", encoding="utf-8")
+    versions = tmp_path / "ml" / "versions" / "walk-forward-x"
+    for index in range(11):
+        window = versions / f"window_{index}"
+        window.mkdir(parents=True)
+        for name in ("multitask_model.json", "multitask_training_metrics.json", "sequence_model.json", "sequence_training_metrics.json"):
+            (window / name).write_text("{}", encoding="utf-8")
+    (versions / "window_4" / "sequence_model.json").unlink()
+    (versions / "window_10" / "train_multitask.failed").write_text("exit 1", encoding="utf-8")
+    (versions / "window_2" / "multitask_model.json").unlink()
+    (versions / "window_2" / "train_multitask.skipped").write_text("too few rows", encoding="utf-8")
+    assert main(["--verify", "r1"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["windows"] == 11 and report["problems"] == [
+        {"window": "window_4", "failed": [], "missing": ["train_sequence"]},
+        {"window": "window_10", "failed": ["train_multitask.failed"], "missing": []},
+    ], "windows sort by number, and a skip record is not a missing trainer"
+    (versions / "window_4" / "sequence_model.json").write_text("{}", encoding="utf-8")
+    (versions / "window_10" / "train_multitask.failed").unlink()
+    assert main(["--verify", "r1"]) == 0

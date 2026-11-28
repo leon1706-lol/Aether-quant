@@ -32,12 +32,27 @@ SMALL = {
 }
 
 
-def training_config(base: dict) -> dict:
-    """The repo's config with the multitask and sequence trainers cut down to a small, seeded, plain run."""
+# R-EX1 (V6.7.2): the example sequence model trains with daily early stopping on rank_20d and SWA around the best epoch (its backtest rank
+# IC 0.141 against 0.126); the example MLP kept today's recipe (0.177 against 0.178). `ml/evaluation/v672/ex1.json`.
+ADOPTED = {"sequence_training": {"early_stop_metric": "rank_ic", "early_stop_heads": ["rank_20d"], "swa": {"enabled": True, "mode": "around_best", "half_width": 2}}}
+# The recipe R-EX1 measured, pinned so the examples do not follow the project's own stack recipe (config.json adopted g0008's, #437).
+PINNED = {section: {"learning_rate": 0.0007, "weight_decay": 0.01, "early_stop_metric": "rank_ic_non_overlapping", "early_stop_head": "rank_20d",
+                    "early_stop_heads": None} for section in ("multitask_training", "sequence_training")}
+
+
+def training_config(base: dict, overlay: dict | None = None) -> dict:
+    """The repo's config with the multitask and sequence trainers cut down to a small, seeded, plain run. `overlay` (V6.7.2, R-EX1) is a
+    JSON merge patch per trainer section ({"multitask_training": {...}, "sequence_training": {...}}) applied after the cut-down and
+    the recipe R-EX1 adopted (`ADOPTED`)."""
+    from evaluation.stack_round import merge_patch
+
     config = copy.deepcopy(base)
     retraining = config["phase_v2"]["retraining"]
     retraining["multitask_training"].update(SMALL)
     retraining["sequence_training"].update({**SMALL, "window_size": 20, "channels": [8, 8]})
+    for section, patch in [*PINNED.items(), *ADOPTED.items(), *(overlay or {}).items()]:
+        retraining[section] = merge_patch(retraining[section], patch)
+    config["phase1"]["windows"].pop("purge_label_calendar_days", None)
     config["phase1"]["features"]["cross_sectional_inputs"] = {"enabled": False}
     config["phase1"]["target"]["ranking"]["net_performance"] = {"enabled": False}
     config["phase1"]["target"]["ranking"]["purged_cv"] = {"enabled": False}
@@ -85,7 +100,7 @@ def train(kind: str, *, work: Path, config_path: Path, dataset: Path, schema: Pa
     return work / "ml" / "versions" / kind
 
 
-def build(out: Path, *, work: Path) -> dict:
+def build(out: Path, *, work: Path, overlay: dict | None = None) -> dict:
     from aether_quant.samples import load_sample_prices
 
     frame = catalog.example_dataset(load_sample_prices())
@@ -94,7 +109,7 @@ def build(out: Path, *, work: Path) -> dict:
     schema = work / "feature_schema.json"
     schema.write_text(json.dumps({"model_input_names": list(catalog.FEATURES), "feature_names": list(catalog.FEATURES)}), encoding="utf-8")
     config_path = work / "config.json"
-    config_path.write_text(json.dumps(training_config(json.loads((ROOT / "config.json").read_text(encoding="utf-8")))), encoding="utf-8")
+    config_path.write_text(json.dumps(training_config(json.loads((ROOT / "config.json").read_text(encoding="utf-8")), overlay)), encoding="utf-8")
     manifest: dict = {"models": {}}
     pins = ROOT / "ml" / "artifact_pins.json"  # tracked: hashes only, read to refuse publishing an installed model
     pinned = json.loads(pins.read_text(encoding="utf-8")).get("files", {}) if pins.exists() else {}
@@ -108,7 +123,8 @@ def build(out: Path, *, work: Path) -> dict:
         if collisions:
             raise RuntimeError(f"{name}: {collisions} match an installed model's pinned hash; a production model is never published")
         sha = write_zip(out / f"{name}.zip", files)
-        manifest["models"][name] = {"sha256": sha, "size": (out / f"{name}.zip").stat().st_size, "kind": entry["kind"]}
+        ic = (metrics.get("backtest", {}).get("rank_20d_ic") or {}).get("mean_ic")
+        manifest["models"][name] = {"sha256": sha, "size": (out / f"{name}.zip").stat().st_size, "kind": entry["kind"], "backtest_rank_ic_20d": ic}
     (out / catalog.MANIFEST_ASSET).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return manifest
 
@@ -116,10 +132,12 @@ def build(out: Path, *, work: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default="dist/example_models")
+    parser.add_argument("--recipe-overlay", default=None, metavar="PATH", help="a JSON merge patch per trainer section on the cut-down recipe (V6.7.2, R-EX1)")
     args = parser.parse_args(argv)
     out = Path(args.out) if Path(args.out).is_absolute() else ROOT / args.out
+    overlay = json.loads(Path(args.recipe_overlay).read_text(encoding="utf-8")) if args.recipe_overlay else None
     with tempfile.TemporaryDirectory(prefix="aq_examples_") as work:
-        manifest = build(out, work=Path(work))
+        manifest = build(out, work=Path(work), overlay=overlay)
     print(json.dumps(manifest, indent=1))
     return 0
 

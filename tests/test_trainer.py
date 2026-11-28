@@ -74,6 +74,36 @@ def test_a_network_run_trains_early_stops_checkpoints_and_resumes(tmp_path):
     assert history and history[-1]["epoch"] >= 1, "a checkpoint resumes after its last finished epoch"
 
 
+def test_the_moe_template_trains_with_sam_and_swa_around_its_best_epoch_and_resumes(tmp_path, monkeypatch):
+    """V6.7.2: SAM takes its second pass, the mixture's balance loss joins the loss, and SWA around the best epoch is judged on validation."""
+    pytest.importorskip("torch")
+    from lab import model_templates
+
+    lab = make_lab(tmp_path / "lab", models={"mt": "multitask"}, epochs=4)
+    model_templates.new_model(lab, "mix", "moe")
+    spec = _spec(lab, "mix")
+    spec["train"].update({"optimizer": "sam_adamw", "swa": "around_best", "swa_half_width": 1, "patience": 4, "epochs": 3})
+    module = trainer.load_model_module(lab / "models" / "mix")
+    ic = {"calls": 0, "last": None}
+
+    def flat_ic(*args, **kwargs):
+        ic["calls"] += 1
+        return {"mean_ic": 0.2 if ic["calls"] != ic["last"] else -1.0}
+
+    monkeypatch.setattr(trainer, "rank_ic_from_arrays", flat_ic)
+    lines: list[str] = []
+    checkpoint = tmp_path / "mix.pt"
+    model, history = trainer.fit_torch(module, *_inputs(lab), spec=spec, seed=3, head="rank_20d", windows=None, log=lines.append, checkpoint=checkpoint)
+    assert len(history) == 3 and model.auxiliary_loss() is not None
+    assert any("swa around the best epoch (2 epochs)" in line and line.endswith(", kept") for line in lines), "an equal IC keeps the average"
+    _model, again = trainer.fit_torch(module, *_inputs(lab), spec=spec, seed=3, head="rank_20d", windows=None, log=lambda line: None, checkpoint=checkpoint)
+    assert again == history, "a finished checkpoint resumes with its SWA window and trains nothing more"
+    ic.update(calls=0, last=5)  # 3 epochs, then the best epoch's IC (4th call), then the average's (5th): worse
+    lines.clear()
+    trainer.fit_torch(module, *_inputs(lab), spec=spec, seed=4, head="rank_20d", windows=None, log=lines.append)
+    assert any(line.endswith("not kept") for line in lines)
+
+
 def _spec(lab, name):
     from lab import spec
 

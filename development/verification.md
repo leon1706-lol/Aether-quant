@@ -34,7 +34,7 @@ Every way this project is verified, and when each one is required. The table is 
 | `prove` | `aq prove` | the Lean 4 specs build (Mathlib) | Codespace, CI | 5 min (Mathlib cached) | stdout; CI formal.yml | every change to formal/ or a modelled file |
 | `prove_sorry` | `aq prove --check-sorry` | no sorry or admit in any spec | PC, CI | 1 s | stdout; tests/test_formal_no_sorry.py | every commit |
 | `axioms` | `python scripts/check_axioms.py` | every theorem rests on the three standard axioms, but two named native_decide findings | Codespace, CI | 2 min | stdout; CI formal.yml | every change to formal/ |
-| `differential` | `aq test --formal` | the Python functions equal the Lean models on thousands of computed cases (37 targets) | PC, CI | 1 min | aether_quant/_formal_cases/*.json | every commit |
+| `differential` | `aq test --formal` | the Python functions equal the Lean models on thousands of computed cases (39 targets) | PC, CI | 1 min | aether_quant/_formal_cases/*.json | every commit |
 | `properties` | `pytest tests/test_v664_properties.py` | invariants of the order gate, admission, session, shares, weight caps, hash chain and JSON safety hold for every input (hypothesis, derandomized) | PC, CI | 2 min | stdout | every commit |
 | `mutation` | `python scripts/mutation_check.py --out ml/evaluation/v664/mutation.json` | the tests of seven safety and ledger modules notice a changed comparison, operator or constant | Codespace | 1-2 h | ml/evaluation/v664/mutation.json | a phase |
 | `on_data` | `pytest tests/test_main_on_data_target_weights.py` | on_data() on the shipped path places the orders the pure rebalance function says, across a week | PC, CI | 10 s | stdout | every change to main.py |

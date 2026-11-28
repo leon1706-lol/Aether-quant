@@ -105,7 +105,7 @@ def _variance(values: list[float]) -> float | None:
     return sum((value - mean) ** 2 for value in values) / (len(values) - 1)
 
 
-PROJECT_LEDGERS = ("v650", "v669", "v6610", "v6610/book2", "v660", "v671")
+PROJECT_LEDGERS = ("v650", "v669", "v6610", "v6610/book2", "v660", "v671", "v672")
 
 
 def project_deflation_inputs(evaluation_dir: Path | str, *, window: str | None = None) -> dict[str, Any]:

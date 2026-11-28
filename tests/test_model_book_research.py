@@ -233,3 +233,74 @@ def test_the_default_predictor_is_the_real_one(monkeypatch):
     dataset = pd.DataFrame({"date": ["2024-01-02"], "ticker": ["A"]})
     mbr.installed_score_tables(dataset, {"multitask": ({}, {"model_input_names": []})}, start="2024-01-02", end="2024-01-02")
     assert seen["called"]
+
+
+# ---------------------------------------------------------------------------
+# R-MOE1 (V6.7.2): the legacy mixture of experts as a score table
+# ---------------------------------------------------------------------------
+
+EXPERTS = ("bullish", "bearish", "sideways", "volatility")
+GATE_METRICS = {"experts": {name: {"quality_gate": {"quality_status": "stable", "gating_eligible": True}, "validation": {"balanced_accuracy": 0.56},
+                                   "backtest": {"balanced_accuracy": 0.55 + 0.01 * index, "mcc": 0.05 + 0.02 * index}} for index, name in enumerate(EXPERTS)}}
+
+
+def _expert(weights, inputs=("f1", "f2")):
+    return {"model": {"model_input_features": list(inputs)},
+            "export": {"architecture": [{"type": "linear", "weight_key": "w", "bias_key": "b"}, {"type": "sigmoid"}], "state_dict": {"w": [list(weights)], "b": [0.1]}}}
+
+
+def _moe_frame():
+    rng = np.random.default_rng(3)
+    rows = []
+    hots = ["regime_trend_bullish", "regime_trend_bearish", "regime_trend_sideways"]
+    for day, date in enumerate(("2023-06-30", "2023-07-03", "2023-07-04", "2023-07-05")):
+        for index, ticker in enumerate(("A", "B", "C", "Z")):
+            row = {"date": date, "ticker": ticker, "f1": float(rng.normal()), "f2": float(rng.normal()), hots[(day + index) % 3]: 1.0,
+                   "regime_volatility_high": float(index % 2), "regime_risk_off": float(day % 2)}
+            rows.append(row)
+    frame = pd.DataFrame(rows).fillna(0.0)
+    frame.loc[5, "f1"] = np.nan  # 2023-07-03 B: no expert has a probability
+    return frame
+
+
+def test_the_regime_labels_and_the_gate_weights_of_each_row():
+    assert mbr.regime_of({"regime_trend_bearish": 1.0, "regime_volatility_high": 1.0}) == {"trend_regime": "bearish", "volatility_regime": "high_volatility", "risk_regime": "unknown"}
+    frame = pd.DataFrame([{"regime_trend_bearish": 1.0}, {"regime_trend_bearish": 1.0}, {"regime_trend_bullish": 1.0}])
+    weights = mbr.gate_weight_rows(frame, GATE_METRICS)
+    assert weights.shape == (3, 4) and np.allclose(weights.sum(axis=1), 1.0) and np.array_equal(weights[0], weights[1]) and not np.array_equal(weights[0], weights[2])
+    assert mbr.gate_weight_rows(frame, GATE_METRICS, excluded=("bearish",))[:, 1].tolist() == [0.0, 0.0, 0.0], "an excluded expert gets no weight"
+
+
+def test_the_moe_table_is_the_live_gate_blend_of_the_live_expert_calls():
+    from inference.exported_model import run_exported_model
+    from moe.gating import build_gating_decision
+
+    exports = {"bullish": _expert([0.8, -0.2]), "bearish": _expert([-0.6, 0.4]), "sideways": _expert([0.1, 0.9]), "volatility": None}
+    frame = _moe_frame()
+    table = mbr.legacy_moe_table(frame, exports, GATE_METRICS, start="2023-07-01", end="2023-07-05", feature_names=["f1", "f2"], universe=["A", "B", "C"])
+    assert table["date"].min() == "2023-07-03" and set(table["ticker"]) == {"A", "B", "C"} and list(table.columns) == ["date", "ticker", "score"]
+    rows = table.merge(frame, on=["date", "ticker"])
+    for _, row in rows.iterrows():
+        if not np.isfinite(row["f1"]):
+            assert np.isnan(row["score"]), "no probability: no score"
+            continue
+        probabilities = {name: (run_exported_model(export, [row["f1"], row["f2"]]) if export else None) for name, export in exports.items()}
+        decision = build_gating_decision(mbr.regime_of(row.to_dict()), GATE_METRICS, probabilities).to_dict()
+        expected = sum(weight["weight"] * weight["probability_up"] for weight in decision["weights"] if weight["probability_up"] is not None)
+        assert row["score"] == pytest.approx(expected, abs=1e-12)
+    excluded = mbr.legacy_moe_table(frame, exports, GATE_METRICS, start="2023-07-01", end="2023-07-05", feature_names=["f1", "f2"], excluded=("bullish", "bearish"),
+                                    chunk_rows=2)
+    lone = excluded.dropna()
+    assert "Z" in set(excluded["ticker"]) and np.allclose(lone["score"], [run_exported_model(exports["sideways"], list(frame.loc[(frame["date"] == d) & (frame["ticker"] == t), ["f1", "f2"]].iloc[0]))
+                                                                         for d, t in zip(lone["date"], lone["ticker"], strict=True)]), "only the one expert left"
+    empty = mbr.legacy_moe_table(frame, exports, GATE_METRICS, start="2030-01-01", end="2030-12-31", feature_names=["f1", "f2"])
+    assert empty.empty and list(empty.columns) == ["date", "ticker", "score"]
+    with pytest.raises(ValueError, match="different inputs"):
+        mbr.legacy_moe_table(frame, {**exports, "volatility": _expert([1.0], inputs=("f1",))}, GATE_METRICS, start="2023-07-01", end="2023-07-05", feature_names=["f1", "f2"])
+
+
+def test_two_tables_combine_as_the_mean_of_their_daily_ranks_on_the_rows_both_score():
+    first = pd.DataFrame({"date": ["d1", "d1", "d1", "d2"], "ticker": ["A", "B", "C", "A"], "score": [1.0, 2.0, 3.0, 5.0]})
+    second = pd.DataFrame({"date": ["d1", "d1", "d1", "d2"], "ticker": ["A", "B", "C", "B"], "score": [3.0, 2.0, np.nan, 1.0]})
+    combined = mbr.combined_table(first, second)
+    assert combined.to_dict("records") == [{"date": "d1", "ticker": "A", "score": 0.75}, {"date": "d1", "ticker": "B", "score": 0.75}]

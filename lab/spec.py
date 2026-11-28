@@ -12,14 +12,16 @@ from typing import Any
 
 from lab.objectives import RANKING_OBJECTIVES
 
-TEMPLATES = ("mlp", "multitask", "tcn", "linear")
-TORCH_TEMPLATES = ("mlp", "multitask", "tcn")
+TEMPLATES = ("mlp", "multitask", "tcn", "linear", "moe")
+TORCH_TEMPLATES = ("mlp", "multitask", "tcn", "moe")
+OPTIMIZERS = ("adam", "adamw", "radam", "radam_lookahead", "sam_adamw")
+SWA_MODES = ("none", "around_best")
 
 DEFAULTS: dict[str, dict[str, Any]] = {
     "model": {"template": "multitask", "hidden": [64, 32], "dropout": 0.1, "channels": [32, 32], "kernel_size": 3, "window": 20, "ridge": 1.0},
     "data": {"dataset": "data/dataset.csv", "features": "all", "target": "target_rank_20d", "heads": ["rank_20d"]},
     "train": {"loss": "soft_spearman", "temperature": 0.1, "epochs": 30, "batch_dates": 16, "lr": 1e-3, "weight_decay": 1e-4, "optimizer": "adamw",
-              "lr_schedule": "none", "patience": 5,
+              "lr_schedule": "none", "patience": 5, "swa": "none", "swa_half_width": 2,
               "early_stop_smoothing_epochs": 1, "min_best_epoch": 0, "seeds": [7], "memory_profile": "standard", "device": "auto", "max_trials": 0},
     "eval": {"horizons": [5, 20], "cost_bps": 10.0, "top_n": 0, "min_names": 3},
 }
@@ -59,6 +61,12 @@ def validate(spec: Mapping[str, Any]) -> list[str]:
         problems.append("data.target must name a target_* column, e.g. target_rank_20d")
     if train["memory_profile"] not in ("standard", "low"):
         problems.append("train.memory_profile must be standard or low")
+    if train["optimizer"] not in OPTIMIZERS:
+        problems.append(f"train.optimizer must be one of {', '.join(OPTIMIZERS)}, not {train['optimizer']!r}")
+    if train["swa"] not in SWA_MODES:
+        problems.append(f"train.swa must be one of {', '.join(SWA_MODES)}, not {train['swa']!r}")
+    if not isinstance(train["swa_half_width"], int) or train["swa_half_width"] < 0:
+        problems.append("train.swa_half_width must be a non-negative integer")
     return problems
 
 

@@ -44,6 +44,8 @@ EXPECTED_TARGETS = [
     "session_resolve",
     "sharpe_clauses",
     "sleeve_guard",
+    "stack_diagnostics",
+    "stack_rules",
     "vol_target",
     "window_index",
 ]

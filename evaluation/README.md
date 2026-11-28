@@ -48,6 +48,8 @@ Each reads only the run folder and its data; `aq evaluate --lean-report` runs th
 | `model_book_research.py` | The multi-asset model book's research (V6.6.9): `load_score_table` (a score table as it can be used at each session; crypto and forex rows move one row later), the trial lists of R-BOOK1 and R-MIX1, the pure verdicts of R-INSTALL2 (`is_eligible`, `pick_candidate`, `install_verdict`), `rank_ic_diagnostics` and `installed_score_tables` |
 | `model_book_round.py` | That round's stages, each behind `rules.json`'s hash: `score_stage`, `placebo_stage`, `gate_stage`, `pbo_stage`, `diagnostics_stage`, `report_stage`, `freeze_stage`, `verify_stage`, `blend_stage`, `judge_stage`. `scripts/v669_book.py` drives them |
 | `dataset_io.py` | `read_dataset_columns` and `read_dataset_rows`: chunked reads of the 800 MB dataset that fit a 4 GB machine |
+| `stack_round.py` | V6.7.2's model-stack round: the 23 screen trials as config merge patches (`SCREEN_TRIALS`, `trial_config`, `merge_patch`), the screen and confirm gates, the stationary block bootstrap and the Sharpe noise band of R-INSTALL4, R-EX1. `scripts/v672_research.py` drives it |
+| `stack_diagnostics.py` | Where a model stack loses information (R-DIAG1, `aq stack diagnose`): what early stopping chose and on how many dates, its selection noise, collapsed heads, gate entropy and expert use, per-class table IC, whether the legacy experts reach a trade, the head-to-book funnel |
 
 ## Generations and forward records
 

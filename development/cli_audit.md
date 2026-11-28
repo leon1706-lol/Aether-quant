@@ -49,7 +49,7 @@ A command is 10 only when all six hold. A new command is built to it from the st
 | `report` | 5 | 10 | No arguments lists the newest runs; the result id is found when the folder holds one | `test_aq_cli.py` |
 | `research` | 7 | 10 | `aq signal check` runs first; `--json` | `test_aq_cli.py`, `test_signal_tools.py` |
 | `prove` | 7 | 10 | `--list`, `--json` | `test_aq_cli_verify.py` |
-| `cycle research/status/daily/decide/retrain/promote/schedule` | 8 | 10 | `retrain --host` enforced; `status --json` | `test_aq_cycle_cli.py`, `test_aq_cli_cycle.py` |
+| `cycle research/status/daily/decide/retrain/promote/schedule` | 8 | 10 | `retrain --host` enforced; `status --json`; V6.7.2: `retrain --run-id`, `--config-overlay`, `--verify` (exit 1 on a window missing a model) | `test_aq_cycle_cli.py`, `test_aq_cli_cycle.py` |
 | `retrain` | 4 | 10 | Help points at `aq cycle retrain`; `--dry-run`; stage choices match the orchestrator's (`RETRAIN_STAGES`) | `test_aq_cli.py` |
 | `api` | 4 | 10 | `--host`, `--port`, `--no-reload`, `--check` | `test_aq_cli.py` |
 | `webui` | 6 | 10 | `--port`, `--open` | `test_aq_cli_cycle.py` |
@@ -83,6 +83,7 @@ A command is 10 only when all six hold. A new command is built to it from the st
 | `deps prs/apply/lock/pins/audit/why` | Dependabot PRs applied on main with rebuilt locks (#415), the locks, pins and audit, why a package is locked | `test_aq_devtools.py` |
 | `coverage report/misses/clean` | The last run's gaps, by function | `test_aq_devtools.py` |
 | `codespace list/stop/delete` | Billing Codespaces in red (rule 13) | `test_aq_devtools.py` |
+| `queue add/run/status/retry/remove` | V6.7.2: long runs one after another, detached and resumable, a failure retried then recorded; `--queue NAME` on `aq train`, `aq cycle retrain`, `aq lab train` | `test_aq_devtools.py`, `test_run_queue.py` |
 | `vault record/graph`, `problems next/show/open`, `phase check`, `lint`, `scaffold` | Phase bookkeeping: vault records, the next Problems number with a template, what a phase still owes, ruff and the type check, a new module with its registered test | `test_aq_devtools.py` |
 | `examples`, `notebooks` | List and run the examples and tutorials | `test_aq_devtools.py` |
 | `bench run/baseline/compare` | Hot-path timings against a per-machine baseline (exit 3 on a regression) | `test_aq_testtools.py` |
@@ -93,6 +94,6 @@ A command is 10 only when all six hold. A new command is built to it from the st
 | `overfit pbo/psr/dsr/hurdle/haircut/mintrl` | The overfitting statistics as calculators | `test_aq_lab_cli.py` |
 | `lab init/new/train/runs/show/eval/compare/card/sweep/explain/ablate/seeds/export` | The model lab ([`docs/guide/model-lab.md`](../docs/guide/model-lab.md)): every run a counted trial, the holdout sealed, export to `aq models` | `test_aq_lab_cli.py` and the `lab` group |
 | `dataset build/info/leakage` | Datasets in the production layout, with purged splits and a leakage audit | `test_aq_lab_cli.py`, `test_lab_dataset.py` |
-| `stack inspect/decay/attrib/lab-baseline` | The installed models (source checkout): metrics, decay by class, importance, a lab baseline | `test_aq_lab_cli.py` |
+| `stack inspect/diagnose/decay/attrib/lab-baseline` | The installed models (source checkout): metrics, the training record and selection noise (V6.7.2 `diagnose`), decay by class, importance, a lab baseline | `test_aq_lab_cli.py` |
 | `trials count/list/dsr/add` | The project's N and the Sharpe a candidate must beat | `test_aq_lab_cli.py`, `test_trial_ledger.py` |
 | `api-diff`, `release check`, `health` | The library's surface against a tag with the semver bump, a release's checks (never tags), the maintainer dashboard | `test_aq_lab_cli.py` |

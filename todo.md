@@ -4,7 +4,23 @@ The owner's live brief for what to do next; rewritten as objectives change (hist
 `development/Changelog.md` and `development/Problems.md`).
 
 -----
-# Current objective: V6.7.1 — CI repair, Dependabot, the `aq` CLI to 10/10, the model lab
+# Current objective: none set (ask the owner)
+
+V6.7.2 is complete and waits for the owner's commit. The open questions are under "Owner steps still open".
+
+-----
+# Previous objective: V6.7.2 — the model stack, diagnosed, repaired, rebuilt and retrained
+
+**State (2026-11-28): COMPLETE, uncommitted (the owner commits, messages `V6.7.2.N`).** Plan: `C:\Users\Blackhead\.claude\plans\now-for-the-next-snazzy-trinket-of-8bed2185-84af-4c9b-a61c-1140fa81d313.md`. Entries #423-#438 in `development/Problems.md`; the Changelog's "Phase V6.7.2"; evidence in `ml/evaluation/v672/` (gitignored), vault records from `v672-rules` to `v672-moe1-final` (0a14c0be).
+- **R-DIAG1 (#428):** the regime experts and the gate reach no traded position (the shipped config trades a weights file); every model early-stopped on 19 dates with a train-validation gap of 0.33-0.39.
+- **Fixes (#423-#427, #433, #434):** daily early stopping on the traded heads, SWA around the best epoch, the walk-forward artifact check (`aq cycle retrain --verify`), `--config-overlay`, the lab's production pass-through; RAdam, Lookahead, SAM, residual trunks and mixture-of-experts rank heads, all default off; `aq stack diagnose`; `aq queue` (#429).
+- **R-STACK1 (#430):** 0 of 23 survive (PBO 0.75); confirm found no winner. R-EX1 (#431): the example sequence model adopts the fixed recipe (0.141 against 0.126), published by the next tag.
+- **Owner override (#432):** S04 + M02 retrained as g0008 and installed, "not verified". BT-S1 `2026-11-26_13-33-01` Sharpe 0.563 (pin 0.571, inside the noise band), drawdown 8.8%; long run `2026-11-26_14-07-07` 0.602. The README pin is moved. Undo: `python scripts/v672_install.py restore`. Model age now counts from 2026-11-25 (the 180-day stop falls on 2027-05-24).
+- **R-MOE1 (#438, owner's choice 2026-11-28):** the legacy mixture of experts combined with `ml_a1` ranked worse in every class (p05 −0.025), so no Lean run and the new switch `phase_v2.model_book.legacy_moe` stays off; the offline book was higher (0.686 against 0.605, SE 0.038), reported only. N = 285.
+- **Verified on the PC (2026-11-28, after R-MOE1):** full `aq test --coverage --light-hypothesis` at 100% (58,218 statements; its one failure, the README's library count, synced and rerun green), `mkdocs build --strict`, the API pin, the clean checkout (7,875 passed, 0 failed), ruff, `aq phase check` (open only: the commit). Vault `v672-moe1-final` 0a14c0be.
+
+-----
+# Previous objective: V6.7.1 — CI repair, Dependabot, the `aq` CLI to 10/10, the model lab
 
 **State (2026-11-21): COMPLETE, pushed (e2ea0d8, 4c60664, 89bac54), CI green on both operating systems.** Plan: `C:\Users\Blackhead\.claude\plans\so-for-the-next-glittery-melody.md`. The agent commits and pushes, then watches CI until green (owner decision). Entries #413-#422 in `development/Problems.md`; the Changelog's "Phase V6.7.1".
 - **Done:** main green (#413, #414), every Dependabot PR applied on main and closed with grouped updates (#415, #416), the CLI audit with every command at 10/10 (`development/cli_audit.md`, enforced by `tests/test_cli_help_surface.py`), the new developer, owner and maintainer commands, the model lab with its data, signal and research commands (#422), the docs (guide, notebook, example, `docs/reference/cli.md`).
@@ -35,13 +51,14 @@ Evidence lives in `ml/evaluation/v6610/` (gitignored): `alpha_behaviour.json`, `
 - **M3. Fewer, larger positions.** The book spreads 30% across about 100 names (at most 0.5% per equity, 1.5% per bond). Equity fees come to about 30 bps per fill and bond fees to about 17 bps, because the $1 minimum fee hits tiny orders. Test top-k per class, or a higher `min_trade_usd`, offline with the Lean cost model.
 - **M4. Forex never trades.** Forex weights change by at most 1.0% of equity (about $1,300) per rebalance, under `forex_min_trade_usd` 5,000. Either drop forex and give its weight to the other classes, or concentrate it into a few pairs. Check the broker's real forex minimum before lowering the setting.
 - **M5. Cadence against half-life.** The book rebalances every 20 sessions, against `ml_a2`'s 47-session half-life. The 40-session trials (n02, n09) failed alone, so test cadence together with M3.
-- **M6. Model age.** The installed models date from 2026-10-12. g0007's scores stop at its score-end of 2023-06-30, and later rows are extrapolated with its scaler. Try a rolling retrain with a later score-end; the holdout ledger has to allow it first.
+- **M6. Model age.** *Partly done in V6.7.2: g0008 (2026-11-25) is installed.* The models dated from 2026-10-12. g0007's scores stop at its score-end of 2023-06-30, and later rows are extrapolated with its scaler. Try a rolling retrain with a later score-end; the holdout ledger has to allow it first.
 - **M7. The offline-to-Lean gap.** Offline the blend reaches Sharpe 0.617 (installed) / 0.612 (g0007); Lean gives 0.571 / 0.568, about 0.045 lower. Attribute it (`aq evaluate --attribute-lean`: fees, fill timing) before the next round, because a candidate's offline margin has to beat it.
-- **M8. A noise band for installs.** g0007 missed R-INSTALL3 by 0.002 Sharpe, inside any bootstrap interval. A future install rule should pre-register a tolerance band, not a bare ≥.
+- **M8. A noise band for installs.** *Done in V6.7.2 (R-INSTALL4).* g0007 missed R-INSTALL3 by 0.002 Sharpe, inside any bootstrap interval. A future install rule should pre-register a tolerance band, not a bare ≥.
 - **Closed, do not repeat:**
   - Loss functions (R-LOSS1 0/5, #407).
   - The 70/30 flip until a book survives R-SLEEVE2 (#409).
-  - The trial budget is N = 258 and R-BOOK2's PBO was 0.79, so keep rounds small and well motivated.
+  - Training, optimizer, depth and mixture-of-experts changes on protocol P2 (R-STACK1 0/23, #430).
+  - The trial budget is N = 284, and R-BOOK2's PBO was 0.79 and R-STACK1's 0.75, so keep rounds small and well motivated.
 
 **Safety decision (owner, rule 9)**
 - **S1. No performance gate acts on the shipped book.** On the target-weights path only the trade locks act (15% drawdown, 5% daily) and the kill switch with its remaining triggers. The rolling-IC gate and the member-decision kill-switch reasons belong to the member book. Decide whether the model book needs its own rolling-IC or Sharpe gate on its own scores; this is the same question as the kill-switch item under "Owner steps".
@@ -84,8 +101,11 @@ Evidence lives in `ml/evaluation/v6610/` (gitignored): `alpha_behaviour.json`, `
 
 -----
 # Owner steps still open
-- **Tag.** V6.6.9 is committed (d427c8b) but untagged; the next tag covers V6.6.9 and V6.6.10 and publishes the example models.
-- **Rebuild the Docker images.** Live-path code changed (`main.py`, `portfolio/`, `risk/`).
+- **Commit V6.7.2** (`V6.7.2.1: ...`; 20 new files, the new `.gitignore` rule keeps the install backups out).
+- **Rebuild the Docker images** before any paper or live deploy: V6.7.2 changed the live inputs (models, weights file, `config.json`). Skipped for this push (owner, 2026-11-28).
+- **Tag:** none for this push (owner, 2026-11-28). The next tag publishes R-EX1's example sequence model.
+- **`config.json` recipe:** *done 2026-11-28 (owner): `config.json` now trains g0008's recipe; the examples keep theirs (#437).*
+- **The legacy mixture of experts:** R-MOE1 failed its IC test (#438), so it stays off. Your call: wire it in anyway by override (a Lean run first, then `legacy_moe.enabled: true`), keep it off, or retire it (rule 9).
 - **The first g0006 decision:** `python scripts/model_book_decide.py --session D --out ml/cycle/g0006_D.csv --ledger <worktree>/forward/decisions.jsonl --generation g0006`, then push the branch (RUNBOOK "Research cycle").
 - **Two decisions:** keep the model book at 30%? And should the kill switch's Sharpe, rank-IC, loss-streak, velocity and slippage triggers (off since V6.5.0 for a crypto sleeve) come back for a four-class book? Only the 15% drawdown lock and the 5% daily lock protect it now.
 - bestpractices.dev: enter the remaining answers so the badge reads "passing" (#366).
@@ -95,7 +115,7 @@ Evidence lives in `ml/evaluation/v6610/` (gitignored): `alpha_behaviour.json`, `
 - **Equity data that needs a key or payment** (analyst estimates, true short interest, option chains): your call. Nothing free covers them.
 
 # When a Codespace can start again
-1. The model-stack retrain: `aq cycle retrain --host codespace --procedure stack` (RUNBOOK "Retraining the model stack"). The models are dated 2026-10-12, and the kill switch stops a model book at 180 days (2027-04-10).
+1. *Done on the PC in V6.7.2 (g0008).* The next stack retrain is due before 2027-05-24 (the kill switch's 180 days).
 2. `aq cycle retrain --host codespace --procedure k06`, from PowerShell, not Git Bash (#321).
 3. `scripts/codespace_verify.ps1 -Start` on the final tree before a push.
 Delete a DinD Codespace when its runs are pulled.

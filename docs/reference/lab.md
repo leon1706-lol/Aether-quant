@@ -12,16 +12,23 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - AetherNetSequenceMultiTaskHorizons
         - CONTEXT_OBJECTIVES
         - CrossSectionalDateBatchSampler
+        - EarlyStopMonitor
+        - EpochStateWindow
         - FEATURES
         - FeatureSpec
         - HoldoutSealed
+        - Lookahead
+        - MoEHead
         - RANKING_OBJECTIVES
+        - SAM
         - SETS
+        - SwaController
         - TEMPLATES
         - TorchMissing
         - ablate_run
         - add_rank_label_noise
         - as_overrides
+        - auxiliary_loss
         - baseline_scores
         - build_activation
         - build_cross_sectional_date_batches
@@ -35,7 +42,9 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - calendar_kind
         - catalog
         - class_group_ids
+        - class_input_indices
         - compare_runs
+        - composite_head_metric
         - compute_combined_multitask_loss
         - compute_cross_sectional_ranking_loss
         - compute_horizon_consistency_loss
@@ -43,12 +52,14 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - data_info
         - dataset_info
         - default_splits
+        - early_stop_heads
         - enabled_extra_heads
         - evaluate_run
         - explain_run
         - explore
         - export_architecture
         - export_files
+        - export_moe_head
         - export_multitask_architecture
         - export_multitask_horizons_architecture
         - export_run
@@ -61,6 +72,7 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - fit_linear
         - fit_torch
         - fmt
+        - gate_weights_for_rows
         - grid_points
         - groups_of
         - half_life
@@ -71,6 +83,7 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - ic_pearson_loss
         - ic_stats
         - init_lab
+        - install_moe_heads
         - is_new_best_epoch
         - label_splits
         - leakage_report
@@ -78,6 +91,7 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - legend
         - list_runs
         - listnet_loss
+        - load_balance_loss
         - load_dataset
         - load_model_module
         - load_run_frame
@@ -90,8 +104,12 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - merge_spec
         - model_card
         - model_outputs
+        - moe_auxiliary_loss
+        - monitored_metric_key
+        - neighbourhood_average
         - new_model
         - new_run_id
+        - optimizer_step
         - page
         - parse_grid
         - parse_override
@@ -114,6 +132,7 @@ The model lab (V6.7.1): build datasets from closes, train the project's own netw
         - resolve
         - resolve_horizon_head_config
         - row_context_targets
+        - run_head
         - run_predictor
         - run_sweep
         - seal

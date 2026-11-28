@@ -783,7 +783,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         # V6.7.1: the model lab, its datasets and features, and its commands
         "test_feature_registry.py", "test_lab_dataset.py", "test_spec.py", "test_run_registry.py", "test_report_html.py", "test_model_templates.py",
         "test_objectives.py", "test_trainer.py", "test_run_evaluation.py", "test_sweep.py", "test_explain.py", "test_model_export.py", "test_data_explore.py",
-        "test_architectures.py", "test_losses.py", "test_training_utils.py", "test_aq_lab_cli.py",
+        "test_architectures.py", "test_losses.py", "test_training_utils.py", "test_aq_lab_cli.py", "test_moe_heads.py",
     ],
     "audit": [
         # V6.6.7: each module's own test file
@@ -913,7 +913,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_retraining_artifacts.py", "test_retraining_orchestrator.py", "test_retraining_planning.py",
         "test_retraining_postgres_registry.py", "test_retraining_worker.py", "test_trigger_worker.py",
         "test_triggers.py", "test_vault_client.py", "test_vault_commands.py", "test_vault_contract.py", "test_vault_record.py", "test_lean_backtest.py",
-        "test_v2_pipeline_manifest.py",
+        "test_v2_pipeline_manifest.py", "test_run_queue.py",
         # V5.1 Phase 6 (production safety) - retraining/auto_rollback.py.
         "test_auto_rollback.py",
         # V6.6.9
@@ -946,7 +946,9 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
     ],
     "evaluation": [
         # V6.6.10: the multi-asset push's rules and verdicts, its stage driver
-        "test_multi_asset_round.py", "test_v6610_research.py", "test_alpha_behaviour.py", "test_pipeline.py", "test_project_template.py", "test_model_cycle_row.py",
+        "test_multi_asset_round.py", "test_v6610_research.py", "test_alpha_behaviour.py",
+        "test_stack_round.py", "test_stack_diagnostics.py", "test_v672_research.py", "test_v672_install.py",
+        "test_pipeline.py", "test_project_template.py", "test_model_cycle_row.py",
         # V6.6.9: the model book's research, its stages and the chunked dataset reader
         "test_model_book_research.py", "test_model_book_round.py", "test_dataset_io.py",
         # V6.6.7: each module's own test file
@@ -1060,6 +1062,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_formal_inventory.py",
         # V6.6.10: the new specs' differential tests
         "test_formal_differential_no_trade_band.py", "test_formal_differential_paper_loss_guard.py", "test_formal_differential_multi_asset_rules.py",
+        "test_formal_differential_stack_rules.py", "test_formal_differential_stack_diagnostics.py",
         "test_formal_differential_window_index.py", "test_formal_differential_kelly.py", "test_formal_differential_inverse_vol_share.py",
         "test_formal_differential_sharpe_clauses.py", "test_formal_differential_book_guards.py",
         # V6.6.5
@@ -1865,9 +1868,12 @@ def _cycle_schedule(args: argparse.Namespace) -> int:
 def _cycle_retrain(args: argparse.Namespace) -> int:
     command = [sys.executable, str(ROOT_DIR / "scripts" / "cycle_retrain.py"), *(["--host", args.host] if args.host else [])]
     if getattr(args, "estimate", False):
-        return subprocess.run([*command, "--estimate"], cwd=ROOT_DIR, check=False).returncode
+        overlay = ["--config-overlay", args.config_overlay] if getattr(args, "config_overlay", None) else []
+        return subprocess.run([*command, "--estimate", *overlay], cwd=ROOT_DIR, check=False).returncode
     if getattr(args, "list_runs", False):
         return subprocess.run([*command, "--list-runs"], cwd=ROOT_DIR, check=False).returncode
+    if getattr(args, "verify", None):
+        return subprocess.run([*command, "--verify", args.verify], cwd=ROOT_DIR, check=False).returncode
     if getattr(args, "resume", None):
         # V6.6.10: the run folder holds its own settings (resume.json), so nothing else is needed
         return subprocess.run([*command, "--resume", *([] if args.resume == "latest" else [args.resume])], cwd=ROOT_DIR, check=False).returncode
@@ -1895,6 +1901,10 @@ def _cycle_retrain(args: argparse.Namespace) -> int:
         command += ["--min-ram-gb", str(args.min_ram_gb)]
     if getattr(args, "score_end", None):
         command += ["--score-end", args.score_end]
+    if getattr(args, "run_id", None):
+        command += ["--run-id", args.run_id]
+    if getattr(args, "config_overlay", None):
+        command += ["--config-overlay", args.config_overlay]
     return subprocess.run(command, cwd=ROOT_DIR, check=False).returncode
 
 
@@ -6099,6 +6109,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_parser.add_argument("--dry-run", action="store_true", help="Print the mode and settings it would run with, and stop")
     train_parser.add_argument("--json", action="store_true", help="With --list-runs: print JSON")
+    train_parser.add_argument("--queue", default=None, metavar="NAME", help="Append this training run to queue NAME instead of running it now (aq queue run NAME --detach)")
     train_parser.set_defaults(func=cmd_train)
 
     test_parser = subparsers.add_parser("test", help="Run the test suite (wraps pytest tests/), or a testing tool: new, where, slowest, clean-checkout, mutation, fuzz")
@@ -6266,6 +6277,12 @@ def build_parser() -> argparse.ArgumentParser:
     cycle_retrain_parser.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN_ID",
                                       help="Continue a stopped retrain with its own settings (the newest unfinished one, or RUN_ID): finished stages are skipped, the walk-forward and the sequence trainer continue where they stopped")
     cycle_retrain_parser.add_argument("--list-runs", action="store_true", help="List the retrain and `aq train` runs with their finished stages, and stop")
+    cycle_retrain_parser.add_argument("--queue", default=None, metavar="NAME", help="Append this retrain to queue NAME instead of running it now (aq queue run NAME --detach)")
+    cycle_retrain_parser.add_argument("--run-id", default=None, help="Name the run (its folder is ml/cycle/retrain_<RUN_ID>); a new id by default")
+    cycle_retrain_parser.add_argument("--config-overlay", default=None, metavar="PATH",
+                                      help="A stack run: a JSON merge patch on config.json; every trainer and the walk-forward train the merged config")
+    cycle_retrain_parser.add_argument("--verify", default=None, metavar="RUN_ID",
+                                      help="List the walk-forward windows of a stack run with a failed or missing trainer, and stop (exit 1 if any)")
     cycle_retrain_parser.add_argument("--ledger-file", default=None, help=argparse.SUPPRESS)
     cycle_promote_parser = cycle_subparsers.add_parser("promote", help="Change a generation's stage, by rule R-ADMIT1 (never touches broker settings)")
     cycle_promote_parser.add_argument("--generation", required=True)
@@ -7053,6 +7070,10 @@ def main(argv: list[str] | None = None) -> None:
     _safe_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "queue", None):  # V6.7.2: `--queue NAME` queues the command instead of running it (`aq queue`)
+        import aq_devtools
+
+        sys.exit(aq_devtools.queue_from_argv(args.queue, list(sys.argv[1:] if argv is None else argv)))
     exit_code = run_command(args, parser)
     if sys.stderr.isatty() and not getattr(args, "json", False):
         check_for_update()

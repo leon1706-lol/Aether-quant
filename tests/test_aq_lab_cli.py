@@ -221,6 +221,8 @@ def test_the_production_engine_runs_the_real_trainer_and_files_its_outputs(lab, 
     assert aq("lab", "train", "x", "--engine", "production", "--production-kind", "tcn", "--objective", "listnet", "--resume", "--dry-run") == 0
     out = capsys.readouterr().out
     assert "train_sequence.py" in out and "--ranking-objective listnet" in out and "--resume" in out
+    assert aq("lab", "train", "x", "--engine", "production", "--production-config", "c.json", "--production-dataset", "d.csv", "--dry-run") == 0
+    assert "--config-path c.json --dataset-path d.csv" in capsys.readouterr().out, "V6.7.2: the production engine trains a variant config and dataset"
 
     def fake_live(command, **kwargs):
         version = command[command.index("--version-id") + 1]
@@ -233,6 +235,7 @@ def test_the_production_engine_runs_the_real_trainer_and_files_its_outputs(lab, 
     assert aq("lab", "train", "x", "--engine", "production") == 0 and "aq stack lab-baseline" in capsys.readouterr().out
     run = next(path for path in (lab / "runs").iterdir() if "production_multitask" in path.name)
     assert (run / "production" / "multitask_model.json").exists() and json.loads((run / "run.json").read_text())["template"] == "production"
+    assert json.loads((run / "run.json").read_text())["config"].endswith("config.json")
     monkeypatch.setattr(dev, "run_live", lambda command, **kwargs: 9)
     assert aq("lab", "train", "x", "--engine", "production") == 9
     monkeypatch.setattr(dev, "needs_checkout", lambda root=None: 1)
@@ -292,6 +295,36 @@ def test_stack_inspect_reads_the_installed_models(tmp_path, monkeypatch, capsys)
     assert aq("stack", "inspect", "--ml-dir", tmp_path / "none") == 1 and "private" in capsys.readouterr().err
     (ml / "topology_training_metrics.json").write_text("[1, 2]", encoding="utf-8")
     assert "topology" not in cli.stack_inspect(ml)["models"], "a metrics file that is not an object is skipped"
+
+
+def test_stack_diagnose_reports_each_models_epoch_choice_selection_noise_and_reachability(tmp_path, monkeypatch, capsys):
+    ml = _fake_ml(tmp_path)
+    version = tmp_path / "v672_S01_s0"
+    version.mkdir()
+    metrics = {"version_id": "S01", "best_epoch": 3, "training_recipe": {"early_stop_metric": "rank_ic", "early_stop_heads": ["rank_20d", "rank_5d"]},
+               "train": {"rank_20d_ic": {"mean_ic": 0.30}}, "validation": {"rank_20d_ic": {"mean_ic": 0.02, "num_dates": 250}, "rank_5d_ic": {"num_dates": 240}},
+               "history": [{"epoch": 1, "validation_rank_20d_ic": 0.01}, {"epoch": 2, "loss": 1.0}]}
+    (version / "sequence_training_metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+    rng = np.random.default_rng(0)
+    rows = [{"epoch": epoch, "head": "rank_20d", "date_index": day, "ic": rng.normal(0.01 * epoch, 0.05)} for epoch in range(1, 4) for day in range(30)]
+    pd.DataFrame(rows).to_csv(tmp_path / "epoch_daily_ic.csv", index=False)
+    monkeypatch.setattr(cli, "ROOT_DIR", tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({"phase_v2": {"target_weights": {"enabled": True, "source": "file"}}}), encoding="utf-8")
+    out_file = tmp_path / "diag.json"
+    assert aq("stack", "diagnose", "--ml-dir", ml, "--version", version, "--epoch-ic", tmp_path / "epoch_daily_ic.csv", "--out", out_file) == 0
+    text = capsys.readouterr().out
+    assert "v672_S01_s0/sequence: best epoch 3" in text and "early stop on 240 dates (rank_ic)" in text and "gap 0.28" in text, text
+    assert "ml/multitask: best epoch 4" in text and "gap None" in text, "a model without a train IC has no gap"
+    assert "selection noise rank_20d" in text and "legacy experts reach a trade: no (target_weights.enabled" in text
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["models"]["v672_S01_s0/sequence"]["history"] == [[1, 0.01]] and saved["selection_noise"]["rank_20d"]["draws"] == 1000
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    assert aq("stack", "diagnose", "--ml-dir", ml, "--json") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "selection_noise" not in data and data["reachability"]["experts_reach_trades"] and list(data["models"]) == ["ml/multitask"]
+    assert "legacy experts reach a trade: yes" in cli._render_diagnose(data)
+    assert aq("stack", "diagnose", "--ml-dir", ml, "--version", tmp_path / "nope") == 1 and "no model folder at" in capsys.readouterr().err
+    assert aq("stack", "diagnose", "--ml-dir", ml, "--epoch-ic", tmp_path / "none.csv") == 1 and "log_epoch_daily_ic" in capsys.readouterr().err
 
 
 def test_stack_decay_attrib_and_lab_baseline_score_the_live_blend(tmp_path, monkeypatch, capsys):

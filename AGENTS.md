@@ -77,6 +77,7 @@ aq lab train m1           # the model lab (aq lab --help, docs/guide/model-lab.m
 | `evaluation/` · `retraining/` | Offline eval, research rounds, generations' registry and ledger, `pipeline.py` (`aq pipeline`) · candidate gates, versioning, `slicing.py` (the low memory profile), `run_resume.py` (resumable runs), `model_catalog.py` (the example models) |
 | `ml/artifact_pins.json` · `retraining/artifact_pins.py` | The sha256 of every installed model file, checked before anything scores with them and by `tests/conftest.py` after every suite run |
 | `ml/generations/` | Generations, glide policy, lifecycle log, the once-only holdout ledger (tracked; nothing in Lean reads it) |
+| `evaluation/stack_round.py` · `evaluation/stack_diagnostics.py` · `lab/moe_heads.py` | V6.7.2's model-stack round (trials as config merge patches, gates, the bootstrap and Sharpe band) · where a stack loses information (`aq stack diagnose`) · the mixture-of-experts rank heads |
 | `aether_quant/` | The library, pinned by `tests/data/aether_quant_api.json`; `_templates/project/` is what `aq init` copies |
 | `formal/inventory.json` | Every public function of the trading and research paths and how it is proved (`scripts/formal_inventory.py`; the backlog only shrinks) |
 | `fuzz/` | Atheris fuzz targets (`targets.py`, run by `.github/workflows/fuzz.yml`; hypothesis drives them in the suite) |

@@ -84,9 +84,10 @@ def run_exported_multitask_model_rows(model_export: dict[str, Any], rows: list[l
         return []
     export = model_export["export"]
     state_dict = export["state_dict"]
-    trunk_output = _run_layer_stack_shared_batched(export["trunk"], state_dict, np.asarray(rows, dtype=np.float64))
+    inputs = np.asarray(rows, dtype=np.float64)
+    trunk_output = _run_with_residuals(export["trunk"], state_dict, inputs, _run_layer_stack_shared_batched)
     head_outputs = {
-        head_name: _run_layer_stack_shared_batched(head_layers, state_dict, trunk_output.copy())[:, 0]
+        head_name: _run_head(head_layers, state_dict, trunk_output, inputs, _run_layer_stack_shared_batched)[:, 0]
         for head_name, head_layers in export["heads"].items()
     }
     return [{head_name: float(values[index]) for head_name, values in head_outputs.items()} for index in range(len(rows))]
@@ -187,6 +188,93 @@ def _run_layer_stack(layers: list[dict], state_dict: dict[str, Any], current: np
             current = _softplus(current)
         else:
             raise ValueError(f"Unsupported layer type in export: {layer_type}")
+    return current
+
+
+# ---------------------------------------------------------------------------
+# V6.7.2: residual blocks (residual_save ... residual_add around a block of plain layers) and mixture-of-experts heads
+# ({"type": "moe", "gate": ..., "experts": ...}, lab/moe_heads.py). Plain exports run exactly as before: a trunk without
+# markers is one segment, and a head that is a layer list runs through the same layer loop.
+# ---------------------------------------------------------------------------
+
+RESIDUAL_LAYER_TYPES = ("residual_save", "residual_add")
+
+
+def uses_extended_ops(export: dict[str, Any]) -> bool:
+    """True when an export holds a residual marker or a MoE head, which the multi-model batched paths cannot stack."""
+    trunk = export.get("trunk") or []
+    heads = export.get("heads") or {}
+    return any(layer.get("type") in RESIDUAL_LAYER_TYPES for layer in trunk) or any(isinstance(head, dict) for head in heads.values())
+
+
+def _run_with_residuals(layers: list[dict], state_dict: dict[str, Any], current: np.ndarray, run_plain: Any) -> np.ndarray:
+    """Runs `layers`, passing each stretch of plain layers to `run_plain(layers, state_dict, current)`: residual_save keeps the
+    current value, residual_add adds the last kept one back. Refuses unbalanced markers."""
+    saved: list[np.ndarray] = []
+    segment: list[dict] = []
+    for layer in layers:
+        layer_type = layer["type"]
+        if layer_type not in RESIDUAL_LAYER_TYPES:
+            segment.append(layer)
+            continue
+        if segment:
+            current, segment = run_plain(segment, state_dict, current), []
+        if layer_type == "residual_save":
+            saved.append(np.array(current, dtype=np.float64, copy=True))
+        elif not saved:
+            raise ValueError("residual_add without a residual_save in export")
+        else:
+            current = current + saved.pop()
+    if segment:
+        current = run_plain(segment, state_dict, current)
+    if saved:
+        raise ValueError("residual_save without a residual_add in export")
+    return current
+
+
+def _moe_head(spec: dict[str, Any], state_dict: dict[str, Any], hidden: np.ndarray, raw: np.ndarray) -> np.ndarray:
+    """A MoE head over one row (1-D `hidden`, `raw`) or many (2-D): the gate's weights times the K linear experts, summed. Returns
+    shape (1,) for one row and (rows, 1) for many, like a single-Linear head."""
+    if spec.get("type") != "moe":
+        raise ValueError(f"Unsupported head entry in export: {spec.get('type')!r}")
+    rows = np.atleast_2d(np.asarray(hidden, dtype=np.float64))
+    experts = spec["experts"]
+    expert_values = _linear_shared_batched(rows, state_dict[experts["weight_key"]], state_dict[experts["bias_key"]])
+    gate = spec["gate"]
+    if gate["kind"] == "learned":
+        weights = _softmax(_linear_shared_batched(rows, state_dict[gate["weight_key"]], state_dict[gate["bias_key"]]), axis=-1)
+    elif gate["kind"] == "input_onehot":
+        onehot = np.atleast_2d(np.asarray(raw, dtype=np.float64))[:, list(gate["indices"])]
+        total = onehot.sum(axis=-1, keepdims=True)
+        weights = np.where(total > 0, onehot / np.where(total > 0, total, 1.0), 1.0 / onehot.shape[-1])
+    else:
+        raise ValueError(f"Unsupported MoE gate kind in export: {gate['kind']!r}")
+    mixed = (weights * expert_values).sum(axis=-1, keepdims=True)
+    return mixed if np.ndim(hidden) > 1 else mixed[0]
+
+
+def _run_head(head: list[dict] | dict[str, Any], state_dict: dict[str, Any], hidden: np.ndarray, raw: np.ndarray, run_plain: Any) -> np.ndarray:
+    """One head: a MoE head entry, or a plain layer list through `run_plain`."""
+    if isinstance(head, dict):
+        return _moe_head(head, state_dict, hidden, raw)
+    return run_plain(head, state_dict, np.array(hidden, dtype=np.float64, copy=True))
+
+
+def _run_conv_layers(layers: list[dict], state_dict: dict[str, Any], current: np.ndarray, *, batched: bool) -> np.ndarray:
+    """The plain sequence-trunk layers over one (window, channels) matrix or a (N, window, channels) batch."""
+    convolve = _conv1d_causal_batched if batched else _conv1d_causal
+    for layer in layers:
+        layer_type = layer["type"]
+        if layer_type == "conv1d_causal":
+            current = convolve(current, state_dict[layer["weight_key"]], state_dict[layer["bias_key"]], dilation=int(layer.get("dilation", 1)))
+        elif layer_type == "relu":
+            current = np.maximum(current, 0.0)
+        elif layer_type == "layernorm_axis":
+            current = _layernorm_axis(current, state_dict[layer["weight_key"]], state_dict[layer["bias_key"]], float(layer.get("eps", 1e-5)), axis=-1)
+        elif layer_type == "dropout":
+            continue
+        else:
+            raise ValueError(f"Unsupported sequence trunk layer type in export: {layer_type}")
     return current
 
 
@@ -483,6 +571,8 @@ def build_multitask_models_batched_cache(
         return None
 
     exports = [model_exports[i]["export"] for i in present_indices]
+    if any(uses_extended_ops(export) for export in exports):
+        return None
     trunk_architectures = [export["trunk"] for export in exports]
     head_name_sets = [tuple(sorted(export["heads"].keys())) for export in exports]
     if not _architectures_match(trunk_architectures) or len(set(head_name_sets)) != 1:
@@ -525,7 +615,7 @@ def run_exported_multitask_models_batched(
     weight/bias stack from scratch - default None reproduces the exact
     original behavior."""
     present_indices = [i for i, export in enumerate(model_exports) if export]
-    if len(present_indices) < 2:
+    if len(present_indices) < 2 or any(uses_extended_ops(model_exports[i]["export"]) for i in present_indices):
         return _run_multitask_models_individually_with_fallback(model_exports, inputs)
 
     exports = [model_exports[i]["export"] for i in present_indices]
@@ -642,7 +732,7 @@ def run_exported_multitask_models_across_symbols(
     if not input_rows:
         return []
     present = [i for i, export in enumerate(model_exports) if export]
-    if len(present) < 2:
+    if len(present) < 2 or any(uses_extended_ops(model_exports[i]["export"]) for i in present):
         return [_run_multitask_models_individually_with_fallback(model_exports, row) for row in input_rows]
     exports = [model_exports[i]["export"] for i in present]
     trunk_architectures = [export["trunk"] for export in exports]
@@ -830,11 +920,12 @@ def run_exported_multitask_model(model_export: dict[str, Any], inputs: list[floa
     zero regression risk to anything already shipped."""
     export = model_export["export"]
     state_dict = export["state_dict"]
-    trunk_output = _run_layer_stack(export["trunk"], state_dict, np.asarray(inputs, dtype=np.float64))
+    raw = np.asarray(inputs, dtype=np.float64)
+    trunk_output = _run_with_residuals(export["trunk"], state_dict, raw, _run_layer_stack)
 
     outputs: dict[str, float] = {}
     for head_name, head_layers in export["heads"].items():
-        head_output = _run_layer_stack(head_layers, state_dict, trunk_output.copy())
+        head_output = _run_head(head_layers, state_dict, trunk_output, raw, _run_layer_stack)
         outputs[head_name] = float(head_output[0])
     return outputs
 
@@ -857,30 +948,15 @@ def run_exported_sequence_multitask_model(model_export: dict[str, Any], sequence
     interpreters both call sites already depend on."""
     export = model_export["export"]
     state_dict = export["state_dict"]
-    current = np.asarray(sequence, dtype=np.float64)
-
-    for layer in export["trunk"]:
-        layer_type = layer["type"]
-        if layer_type == "conv1d_causal":
-            weights = state_dict[layer["weight_key"]]
-            bias = state_dict[layer["bias_key"]]
-            current = _conv1d_causal(current, weights, bias, dilation=int(layer.get("dilation", 1)))
-        elif layer_type == "relu":
-            current = np.maximum(current, 0.0)
-        elif layer_type == "layernorm_axis":
-            weights = state_dict[layer["weight_key"]]
-            bias = state_dict[layer["bias_key"]]
-            current = _layernorm_axis(current, weights, bias, float(layer.get("eps", 1e-5)), axis=-1)
-        elif layer_type == "dropout":
-            continue
-        else:
-            raise ValueError(f"Unsupported sequence trunk layer type in export: {layer_type}")
+    raw_sequence = np.asarray(sequence, dtype=np.float64)
+    current = _run_with_residuals(export["trunk"], state_dict, raw_sequence,
+                                  lambda layers, weights, values: _run_conv_layers(layers, weights, values, batched=False))
 
     pooled = current[-1, :]  # most-recent timestep - the causal trunk's "as-of-now" representation
 
     outputs: dict[str, float] = {}
     for head_name, head_layers in export["heads"].items():
-        head_output = _run_layer_stack(head_layers, state_dict, pooled.copy())
+        head_output = _run_head(head_layers, state_dict, pooled, raw_sequence[-1, :], _run_layer_stack)
         outputs[head_name] = float(head_output[0])
     return outputs
 
@@ -1028,29 +1104,15 @@ def run_exported_sequence_multitask_model_batched(
     state_dict = export["state_dict"]
 
     try:
-        current = np.asarray([sequences[i] for i in present_indices], dtype=np.float64)
-        for layer in export["trunk"]:
-            layer_type = layer["type"]
-            if layer_type == "conv1d_causal":
-                weights = state_dict[layer["weight_key"]]
-                bias = state_dict[layer["bias_key"]]
-                current = _conv1d_causal_batched(current, weights, bias, dilation=int(layer.get("dilation", 1)))
-            elif layer_type == "relu":
-                current = np.maximum(current, 0.0)
-            elif layer_type == "layernorm_axis":
-                weights = state_dict[layer["weight_key"]]
-                bias = state_dict[layer["bias_key"]]
-                current = _layernorm_axis(current, weights, bias, float(layer.get("eps", 1e-5)), axis=-1)
-            elif layer_type == "dropout":
-                continue
-            else:
-                raise ValueError(f"Unsupported sequence trunk layer type in export: {layer_type}")
+        raw_batch = np.asarray([sequences[i] for i in present_indices], dtype=np.float64)
+        current = _run_with_residuals(export["trunk"], state_dict, raw_batch,
+                                      lambda layers, weights, values: _run_conv_layers(layers, weights, values, batched=True))
 
         pooled_batch = current[:, -1, :]  # (N, out_channels) - each symbol's own most-recent timestep
 
         head_outputs: dict[str, np.ndarray] = {}
         for head_name, head_layers in export["heads"].items():
-            head_outputs[head_name] = _run_layer_stack_shared_batched(head_layers, state_dict, pooled_batch.copy())
+            head_outputs[head_name] = _run_head(head_layers, state_dict, pooled_batch, raw_batch[:, -1, :], _run_layer_stack_shared_batched)
     except Exception:
         return _run_sequence_models_individually_with_fallback(model_export, sequences)
 

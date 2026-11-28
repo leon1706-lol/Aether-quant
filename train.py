@@ -275,6 +275,11 @@ def parse_args() -> argparse.Namespace:
         help="With --walk-forward: write the run id here as soon as it is known, so a stopped run can be resumed (`aq cycle retrain --resume`)",
     )
     parser.add_argument(
+        "--config-path",
+        default=None,
+        help="Read this config instead of config.json (V6.7.2: `aq cycle retrain --config-overlay` passes the run's merged config)",
+    )
+    parser.add_argument(
         "--write-dataset",
         action="store_true",
         help="With --candidate: also write the built dataset to ml/versions/<version-id>/full_dataset.csv (the stack retrain's later trainers read it)",
@@ -396,8 +401,9 @@ def raise_if_validation_failed(issues: list[str]) -> None:
     raise ValueError(f"Training input validation failed:\n{formatted}")
 
 
-def load_project_config() -> dict:
-    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+def load_project_config(path: str | Path | None = None) -> dict:
+    """config.json, or the config at `path` (V6.7.2: `--config-path`, a retrain's merged overlay)."""
+    return json.loads(Path(path or CONFIG_PATH).read_text(encoding="utf-8"))
 
 
 def ensure_derived_crypto_daily_series(config: dict) -> None:
@@ -5807,10 +5813,13 @@ def _run_walk_forward_trainer(
         _mark_trainer_failed(failed_marker, f"exit {result.returncode}")
         return None
     failed_marker.unlink(missing_ok=True)
+    skipped_marker = metrics_path.parent / f"{Path(script_name).stem}{WALK_FORWARD_TRAINER_SKIPPED_SUFFIX}"
 
     if not metrics_path.exists():
         LOGGER.info("walk-forward: %s skipped writing artifacts for %s (insufficient rows).", script_name, version_id)
+        _mark_trainer_failed(skipped_marker, "exit 0 without artifacts: " + (result.stdout or result.stderr or "")[-500:].strip())
         return None
+    skipped_marker.unlink(missing_ok=True)
     return json.loads(metrics_path.read_text(encoding="utf-8"))
 
 
@@ -5858,6 +5867,25 @@ def _run_walk_forward_net_performance(
 
 WALK_FORWARD_WINDOW_RESULT_FILENAME = "window_result.json"
 WALK_FORWARD_TRAINER_FAILED_SUFFIX = ".failed"
+WALK_FORWARD_TRAINER_SKIPPED_SUFFIX = ".skipped"
+# V6.7.2 (F4): what a finished window holds per enabled trainer; a trainer with neither these nor a `.skipped` record is missing.
+WALK_FORWARD_TRAINER_ARTIFACTS = {
+    "train_multitask": ("multitask_model.json", "multitask_training_metrics.json"),
+    "train_sequence": ("sequence_model.json", "sequence_training_metrics.json"),
+}
+
+
+def window_missing_trainers(window_dir: Path, trainers: tuple[str, ...] | list[str]) -> list[str]:
+    """V6.7.2 (F4): the enabled trainers (`train_multitask`, `train_sequence`) whose model and metrics a walk-forward window lacks
+    without a `.skipped` record (an exit 0 that wrote nothing: too few rows). g0007's window 4 kept a window result with no sequence
+    model (its trainer timed out before #408's markers existed), and a resumed run trusted it."""
+    missing = []
+    for trainer in trainers:
+        if (window_dir / f"{trainer}{WALK_FORWARD_TRAINER_SKIPPED_SUFFIX}").exists():
+            continue
+        if not all((window_dir / name).exists() for name in WALK_FORWARD_TRAINER_ARTIFACTS[trainer]):
+            missing.append(trainer)
+    return missing
 
 
 def _mark_trainer_failed(marker: Path, reason: str) -> None:
@@ -5894,12 +5922,15 @@ def _read_window_dataset(path: Path, memory_profile: str) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
-def _load_walk_forward_window_result(run_id: str, window_index: int) -> dict | None:
+def _load_walk_forward_window_result(run_id: str, window_index: int, trainers: tuple[str, ...] = ()) -> dict | None:
     """The saved outcome of a COMPLETED walk-forward window (written as that window's last step), else None -
-    a missing or torn file means the window reruns, never that it is trusted."""
+    a missing or torn file means the window reruns, never that it is trusted. V6.7.2: so does a window missing an enabled
+    trainer's artifacts (`trainers`, `window_missing_trainers`)."""
     path = ML_DIR / "versions" / run_id / f"window_{window_index}" / WALK_FORWARD_WINDOW_RESULT_FILENAME
     if any(path.parent.glob(f"*{WALK_FORWARD_TRAINER_FAILED_SUFFIX}")):
         return None  # a trainer failed in it: the window is retried (#408)
+    if window_missing_trainers(path.parent, trainers):
+        return None
     payload = load_json_lenient(path)
     if not isinstance(payload, dict) or not isinstance(payload.get("window_result"), dict) or "backtest_mcc" not in payload:
         return None
@@ -5987,7 +6018,8 @@ def _run_walk_forward(
     sector_by_ticker = load_sector_mapping(config) if net_performance_enabled else {}
 
     for window_index, window in enumerate(windows):
-        saved_result = _load_walk_forward_window_result(run_id, window_index) if resume_run_id else None
+        enabled_trainers = tuple(name for name, on in (("train_multitask", train_multitask_enabled), ("train_sequence", train_sequence_enabled)) if on)
+        saved_result = _load_walk_forward_window_result(run_id, window_index, enabled_trainers) if resume_run_id else None
         if saved_result is not None:
             LOGGER.info("walk-forward window %s/%s already complete - resuming past it.", window_index + 1, len(windows))
             window_results.append(saved_result["window_result"])
@@ -6225,7 +6257,7 @@ def main() -> int:
     if args.candidate and not args.version_id:
         raise SystemExit("--candidate requires --version-id")
     ensure_directories()
-    config = load_project_config()
+    config = load_project_config(args.config_path)
     LOGGER.info("Starting Aether Quant training pipeline.")
     raise_if_validation_failed(validate_training_inputs(config))
     ensure_derived_crypto_daily_series(config)

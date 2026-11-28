@@ -12,8 +12,9 @@ The model lab: build, train, evaluate, explain and package models inside the fra
 |---|---|
 | `architectures.py` | The production networks (`AetherNet`, `AetherNetMultiTaskHorizons`, `AetherNetSequenceMultiTaskHorizons`, …), their head specs and JSON exporters. Moved from `train.py`, which re-exports them, so the trainers and saved artifacts are unchanged (torch) |
 | `losses.py` | The ranking objectives (`soft_spearman`, `listnet`, `ic_pearson`, `ls_sharpe`, the class-balanced and cost-aware branches), the masked losses and the combined multitask loss (torch) |
-| `training_utils.py` | Seeds, optimisers, schedulers, SWA, early stopping, the date batch sampler, checkpoints with RNG state, `select_device` (torch) |
+| `training_utils.py` | Seeds, optimisers (V6.7.2: RAdam, Lookahead, SAM and `optimizer_step`), schedulers, SWA (V6.7.2: `SwaController`, around the best epoch), early stopping (`EarlyStopMonitor`: daily or strided IC over several heads), the date batch sampler, checkpoints with RNG state, `select_device` (torch) |
 | `objectives.py` | The objective names without torch: `RANKING_OBJECTIVES`, `CONTEXT_OBJECTIVES` |
+| `moe_heads.py` | V6.7.2: mixture-of-experts rank heads (`MoEHead`, a learned or an asset-class gate, `load_balance_loss`, `install_moe_heads`, their export) (torch) |
 | `spec.py` | The config schema: `DEFAULTS`, `load_spec` (lab.toml under the model's config.toml), `validate`, `--set` overrides |
 | `lab_dataset.py` | `aq dataset build`: features from the registry, forward rank targets, split labels and purging, in the production dataset's columns; `holdout_window` reads the project's sealed window |
 | `trainer.py` | `train_run`: within-date ranked inputs, split or annual folds, the template's fit per seed, scores, weights, pins and ledger trials; resumable (`retraining/run_resume.py`) |

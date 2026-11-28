@@ -10,6 +10,8 @@ from typing import Any
 import torch
 from torch import nn
 
+from lab.moe_heads import MoEHead, export_moe_head, install_moe_heads, moe_auxiliary_loss, run_head
+
 
 class AetherNet(nn.Module):
     """The baseline feed-forward network: hidden layers with an activation, optional normalization and dropout, one logit out."""
@@ -143,11 +145,18 @@ class AetherNetMultiTaskHorizons(nn.Module):
         activation: str = "relu",
         normalization: str = "none",
         extra_heads: tuple[str, ...] = (),
+        residual: bool = False,
+        moe: dict[str, Any] | None = None,
+        feature_names: list[str] | None = None,
     ) -> None:
         super().__init__()
         layers: list[nn.Module] = []
+        # V6.7.2: with `residual`, every layer whose width equals its input's becomes x + block(x); the spans are inclusive
+        # (first, last) module positions in the trunk.
+        spans: list[tuple[int, int]] = []
         current_dim = input_dim
         for hidden_dim in hidden_layers:
+            first = len(layers)
             layers.append(nn.Linear(current_dim, hidden_dim))
             norm_layer = build_normalization(normalization, hidden_dim)
             if norm_layer is not None:
@@ -155,8 +164,11 @@ class AetherNetMultiTaskHorizons(nn.Module):
             layers.append(build_activation(activation))
             if dropout > 0:
                 layers.append(nn.Dropout(dropout))
+            if residual and current_dim == hidden_dim:
+                spans.append((first, len(layers) - 1))
             current_dim = hidden_dim
         self.trunk = nn.Sequential(*layers)
+        self.residual_spans = tuple(spans)
         self.head_direction = nn.Linear(current_dim, 1)
         self.head_magnitude = nn.Linear(current_dim, 1)
         self.head_volatility = nn.Linear(current_dim, 1)
@@ -187,22 +199,43 @@ class AetherNetMultiTaskHorizons(nn.Module):
         self.extra_heads = tuple(extra_heads)
         for name in self.extra_heads:
             setattr(self, f"head_{name}", nn.Linear(current_dim, 1))
+        install_moe_heads(self, current_dim, moe, list(feature_names or []))
+
+    def _run_trunk(self, features: torch.Tensor) -> torch.Tensor:
+        if not self.residual_spans:
+            return self.trunk(features)
+        ends = dict(self.residual_spans)
+        current, saved, end_at = features, None, None
+        for index, module in enumerate(self.trunk):
+            if index in ends:
+                saved, end_at = current, ends[index]
+            current = module(current)
+            if index == end_at:
+                current, saved, end_at = current + saved, None, None
+        return current
+
+    def auxiliary_loss(self) -> torch.Tensor | None:
+        return moe_auxiliary_loss(self)
 
     def forward(self, features: torch.Tensor) -> dict[str, torch.Tensor]:
-        trunk_output = self.trunk(features)
-        extra = {name: getattr(self, f"head_{name}")(trunk_output).squeeze(-1) for name in self.extra_heads}
+        trunk_output = self._run_trunk(features)
+
+        def head(name: str) -> torch.Tensor:
+            return run_head(self, name, trunk_output, features)
+
+        extra = {name: head(name) for name in self.extra_heads}
         return extra | {
-            "direction": self.head_direction(trunk_output).squeeze(-1),
-            "magnitude": self.head_magnitude(trunk_output).squeeze(-1),
-            "volatility": nn.functional.softplus(self.head_volatility(trunk_output).squeeze(-1)),
-            "direction_5d": self.head_direction_5d(trunk_output).squeeze(-1),
-            "direction_20d": self.head_direction_20d(trunk_output).squeeze(-1),
-            "rank_5d": self.head_rank_5d(trunk_output).squeeze(-1),
-            "rank_20d": self.head_rank_20d(trunk_output).squeeze(-1),
-            "sector_neutral_rank_20d": self.head_sector_neutral_rank_20d(trunk_output).squeeze(-1),
-            "residual_rank_5d": self.head_residual_rank_5d(trunk_output).squeeze(-1),
-            "residual_rank_20d": self.head_residual_rank_20d(trunk_output).squeeze(-1),
-            "beta_neutral_rank_20d": self.head_beta_neutral_rank_20d(trunk_output).squeeze(-1),
+            "direction": head("direction"),
+            "magnitude": head("magnitude"),
+            "volatility": nn.functional.softplus(head("volatility")),
+            "direction_5d": head("direction_5d"),
+            "direction_20d": head("direction_20d"),
+            "rank_5d": head("rank_5d"),
+            "rank_20d": head("rank_20d"),
+            "sector_neutral_rank_20d": head("sector_neutral_rank_20d"),
+            "residual_rank_5d": head("residual_rank_5d"),
+            "residual_rank_20d": head("residual_rank_20d"),
+            "beta_neutral_rank_20d": head("beta_neutral_rank_20d"),
         }
 
 
@@ -291,6 +324,9 @@ class AetherNetSequenceMultiTaskHorizons(nn.Module):
         kernel_size: int,
         dropout: float,
         normalization: str = "none",
+        residual: bool = False,
+        moe: dict[str, Any] | None = None,
+        feature_names: list[str] | None = None,
     ) -> None:
         super().__init__()
         if not channels:
@@ -312,11 +348,16 @@ class AetherNetSequenceMultiTaskHorizons(nn.Module):
         self.conv_layers = nn.ModuleList()
         self.layer_norms = nn.ModuleList()
         current_channels = input_dim
+        residual_layers: list[int] = []
         for layer_index, out_channels in enumerate(channels):
             dilation = 2**layer_index
             self.conv_layers.append(nn.Conv1d(current_channels, out_channels, self.kernel_size, dilation=dilation))
             self.layer_norms.append(nn.LayerNorm(out_channels) if self.normalization == "layernorm" else nn.Identity())
+            if residual and current_channels == out_channels:
+                residual_layers.append(layer_index)
             current_channels = out_channels
+        # V6.7.2: a residual layer (same width in and out) computes x + block(x), where block is pad, conv, relu, norm, dropout.
+        self.residual_layers = tuple(residual_layers)
         self.activation = nn.ReLU()
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.head_direction = nn.Linear(current_channels, 1)
@@ -335,10 +376,15 @@ class AetherNetSequenceMultiTaskHorizons(nn.Module):
         self.head_residual_rank_5d = nn.Linear(current_channels, 1)
         self.head_residual_rank_20d = nn.Linear(current_channels, 1)
         self.head_beta_neutral_rank_20d = nn.Linear(current_channels, 1)
+        install_moe_heads(self, current_channels, moe, list(feature_names or []))
+
+    def auxiliary_loss(self) -> torch.Tensor | None:
+        return moe_auxiliary_loss(self)
 
     def forward(self, sequence: torch.Tensor) -> dict[str, torch.Tensor]:
         current = sequence.transpose(1, 2)  # (batch, input_dim, window)
-        for conv, layer_norm in zip(self.conv_layers, self.layer_norms, strict=False):
+        for layer_index, (conv, layer_norm) in enumerate(zip(self.conv_layers, self.layer_norms, strict=False)):
+            block_input = current
             dilation = conv.dilation[0]
             pad_left = (self.kernel_size - 1) * dilation
             current = nn.functional.pad(current, (pad_left, 0))
@@ -355,20 +401,27 @@ class AetherNetSequenceMultiTaskHorizons(nn.Module):
                 # extra leading batch dim here.
                 current = layer_norm(current.transpose(1, 2)).transpose(1, 2)
             current = self.dropout(current)
+            if layer_index in self.residual_layers:
+                current = current + block_input
 
         pooled = current[:, :, -1]  # (batch, channels[-1]) - most-recent timestep
+        raw = sequence[:, -1, :]  # the current bar's model input (an asset-class gate reads it)
+
+        def head(name: str) -> torch.Tensor:
+            return run_head(self, name, pooled, raw)
+
         return {
-            "direction": self.head_direction(pooled).squeeze(-1),
-            "magnitude": self.head_magnitude(pooled).squeeze(-1),
-            "volatility": nn.functional.softplus(self.head_volatility(pooled).squeeze(-1)),
-            "direction_5d": self.head_direction_5d(pooled).squeeze(-1),
-            "direction_20d": self.head_direction_20d(pooled).squeeze(-1),
-            "rank_5d": self.head_rank_5d(pooled).squeeze(-1),
-            "rank_20d": self.head_rank_20d(pooled).squeeze(-1),
-            "sector_neutral_rank_20d": self.head_sector_neutral_rank_20d(pooled).squeeze(-1),
-            "residual_rank_5d": self.head_residual_rank_5d(pooled).squeeze(-1),
-            "residual_rank_20d": self.head_residual_rank_20d(pooled).squeeze(-1),
-            "beta_neutral_rank_20d": self.head_beta_neutral_rank_20d(pooled).squeeze(-1),
+            "direction": head("direction"),
+            "magnitude": head("magnitude"),
+            "volatility": nn.functional.softplus(head("volatility")),
+            "direction_5d": head("direction_5d"),
+            "direction_20d": head("direction_20d"),
+            "rank_5d": head("rank_5d"),
+            "rank_20d": head("rank_20d"),
+            "sector_neutral_rank_20d": head("sector_neutral_rank_20d"),
+            "residual_rank_5d": head("residual_rank_5d"),
+            "residual_rank_20d": head("residual_rank_20d"),
+            "beta_neutral_rank_20d": head("beta_neutral_rank_20d"),
         }
 
 
@@ -388,7 +441,10 @@ def _export_conv1d_trunk(model) -> list[dict]:
     trunk: list[dict] = []
     use_layernorm = getattr(model, "normalization", "none") == "layernorm"
     layer_norms = getattr(model, "layer_norms", None)
+    residual_layers = getattr(model, "residual_layers", ())
     for layer_index, conv in enumerate(model.conv_layers):
+        if layer_index in residual_layers:
+            trunk.append({"type": "residual_save"})
         trunk.append(
             {
                 "type": "conv1d_causal",
@@ -412,6 +468,8 @@ def _export_conv1d_trunk(model) -> list[dict]:
                 }
             )
         trunk.append({"type": "dropout", "p": model.dropout.p if isinstance(model.dropout, nn.Dropout) else 0.0})
+        if layer_index in residual_layers:
+            trunk.append({"type": "residual_add"})
     return trunk
 
 
@@ -462,25 +520,21 @@ def export_sequence_multitask_horizons_architecture(model: AetherNetSequenceMult
     return {
         "trunk": _export_conv1d_trunk(model),
         "heads": {
-            "direction": _export_head(model.head_direction, "head_direction", "sigmoid"),
-            "magnitude": _export_head(model.head_magnitude, "head_magnitude", None),
-            "volatility": _export_head(model.head_volatility, "head_volatility", "softplus"),
-            "direction_5d": _export_head(model.head_direction_5d, "head_direction_5d", "sigmoid"),
-            "direction_20d": _export_head(model.head_direction_20d, "head_direction_20d", "sigmoid"),
-            "rank_5d": _export_head(model.head_rank_5d, "head_rank_5d", None),
-            "rank_20d": _export_head(model.head_rank_20d, "head_rank_20d", None),
-            "sector_neutral_rank_20d": _export_head(
-                model.head_sector_neutral_rank_20d, "head_sector_neutral_rank_20d", None
-            ),
+            "direction": _head_export(model, "direction", "sigmoid"),
+            "magnitude": _head_export(model, "magnitude", None),
+            "volatility": _head_export(model, "volatility", "softplus"),
+            "direction_5d": _head_export(model, "direction_5d", "sigmoid"),
+            "direction_20d": _head_export(model, "direction_20d", "sigmoid"),
+            "rank_5d": _head_export(model, "rank_5d", None),
+            "rank_20d": _head_export(model, "rank_20d", None),
+            "sector_neutral_rank_20d": _head_export(model, "sector_neutral_rank_20d", None),
             # V5.1 Phase 2 (item 5) - activation None, same reasoning as
             # rank_5d/rank_20d/sector_neutral_rank_20d above: trained as
             # raw linear regression against a [0,1] percentile target,
             # never through a sigmoid.
-            "residual_rank_5d": _export_head(model.head_residual_rank_5d, "head_residual_rank_5d", None),
-            "residual_rank_20d": _export_head(model.head_residual_rank_20d, "head_residual_rank_20d", None),
-            "beta_neutral_rank_20d": _export_head(
-                model.head_beta_neutral_rank_20d, "head_beta_neutral_rank_20d", None
-            ),
+            "residual_rank_5d": _head_export(model, "residual_rank_5d", None),
+            "residual_rank_20d": _head_export(model, "residual_rank_20d", None),
+            "beta_neutral_rank_20d": _head_export(model, "beta_neutral_rank_20d", None),
         },
     }
 
@@ -659,6 +713,32 @@ def _export_head(module: nn.Linear, key_prefix: str, final_activation: str | Non
     return head
 
 
+def _head_export(model: nn.Module, name: str, final_activation: str | None) -> list[dict] | dict[str, Any]:
+    """A horizons model's head `name`: the single-Linear export, or a MoE head's own `{"type": "moe", ...}` entry (V6.7.2)."""
+    module = getattr(model, f"head_{name}")
+    if isinstance(module, MoEHead):
+        if final_activation is not None:
+            raise ValueError(f"a MoE head exports without a final activation; head {name!r} has {final_activation!r}")
+        return export_moe_head(module, f"head_{name}")
+    return _export_head(module, f"head_{name}", final_activation)
+
+
+def _with_residual_markers(entries: list[dict], spans: tuple[tuple[int, int], ...]) -> list[dict]:
+    """An MLP trunk's export with residual_save before and residual_add after each residual span (V6.7.2). `entries` holds one
+    export entry per trunk module, so module positions index it directly."""
+    if not spans:
+        return entries
+    starts, ends = {first for first, _last in spans}, {last for _first, last in spans}
+    marked: list[dict] = []
+    for index, entry in enumerate(entries):
+        if index in starts:
+            marked.append({"type": "residual_save"})
+        marked.append(entry)
+        if index in ends:
+            marked.append({"type": "residual_add"})
+    return marked
+
+
 def export_multitask_architecture(model: AetherNetMultiTask) -> dict[str, Any]:
     """Branching export for AetherNetMultiTask - a {"trunk": [...], "heads":
     {"direction": [...], "magnitude": [...], "volatility": [...]}} structure
@@ -691,28 +771,24 @@ def export_multitask_horizons_architecture(model: AetherNetMultiTaskHorizons) ->
     matching docstring for the full writeup (same bug, same fix, both
     model families)."""
     return {
-        "trunk": _export_sequential_layers(model.trunk, "trunk"),
+        "trunk": _with_residual_markers(_export_sequential_layers(model.trunk, "trunk"), getattr(model, "residual_spans", ())),
         "heads": {
-            "direction": _export_head(model.head_direction, "head_direction", "sigmoid"),
-            "magnitude": _export_head(model.head_magnitude, "head_magnitude", None),
-            "volatility": _export_head(model.head_volatility, "head_volatility", "softplus"),
-            "direction_5d": _export_head(model.head_direction_5d, "head_direction_5d", "sigmoid"),
-            "direction_20d": _export_head(model.head_direction_20d, "head_direction_20d", "sigmoid"),
-            "rank_5d": _export_head(model.head_rank_5d, "head_rank_5d", None),
-            "rank_20d": _export_head(model.head_rank_20d, "head_rank_20d", None),
-            "sector_neutral_rank_20d": _export_head(
-                model.head_sector_neutral_rank_20d, "head_sector_neutral_rank_20d", None
-            ),
+            "direction": _head_export(model, "direction", "sigmoid"),
+            "magnitude": _head_export(model, "magnitude", None),
+            "volatility": _head_export(model, "volatility", "softplus"),
+            "direction_5d": _head_export(model, "direction_5d", "sigmoid"),
+            "direction_20d": _head_export(model, "direction_20d", "sigmoid"),
+            "rank_5d": _head_export(model, "rank_5d", None),
+            "rank_20d": _head_export(model, "rank_20d", None),
+            "sector_neutral_rank_20d": _head_export(model, "sector_neutral_rank_20d", None),
             # V5.1 Phase 2 (item 5) - activation None, same reasoning as
             # rank_5d/rank_20d/sector_neutral_rank_20d above.
-            "residual_rank_5d": _export_head(model.head_residual_rank_5d, "head_residual_rank_5d", None),
-            "residual_rank_20d": _export_head(model.head_residual_rank_20d, "head_residual_rank_20d", None),
-            "beta_neutral_rank_20d": _export_head(
-                model.head_beta_neutral_rank_20d, "head_beta_neutral_rank_20d", None
-            ),
+            "residual_rank_5d": _head_export(model, "residual_rank_5d", None),
+            "residual_rank_20d": _head_export(model, "residual_rank_20d", None),
+            "beta_neutral_rank_20d": _head_export(model, "beta_neutral_rank_20d", None),
         }
         | {
-            name: _export_head(getattr(model, f"head_{name}"), f"head_{name}", None)
+            name: _head_export(model, name, None)
             for name in getattr(model, "extra_heads", ())
         },
     }

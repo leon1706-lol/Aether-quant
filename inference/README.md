@@ -14,6 +14,7 @@ A pure, Lean-free forward pass over the JSON-exported networks. Free functions, 
 - **`run_exported_multitask_model(export, inputs)`:** a trunk and named heads. Softplus keeps volatility non-negative.
 - **`run_exported_sequence_multitask_model(export, sequence)`:** the causal TCN over a `(window, features)` matrix, each primitive cross-checked against PyTorch.
 - **`average_head_outputs`:** the one seed-ensemble rule: the mean of each head's raw output.
+- **Residual blocks and mixture-of-experts heads (V6.7.2):** a trunk may bracket a block with `residual_save` ... `residual_add` (x + block(x)), and a head may be `{"type": "moe", "gate": {"kind": "learned" | "input_onehot", ...}, "experts": {...}}` (`lab/moe_heads.py`). Every single-model path runs them; the multi-model batched paths run such an export model by model (`uses_extended_ops`). Torch-against-interpreter parity is pinned in `tests/test_architectures.py`.
 
 **The hot path** (built once in `_ensure_ready()`)
 

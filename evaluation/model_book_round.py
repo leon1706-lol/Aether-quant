@@ -333,6 +333,62 @@ def candidate_spec(frozen: Mapping[str, Any]) -> SleeveSpec:
     return SleeveSpec(definition["id"], "FROZEN", XS, "external_score", tuple(definition["universe"]), int(definition["every"]), dict(definition["params"]))
 
 
+def installed_score_dirs(root: Path, config: Mapping[str, Any]) -> tuple[Path, Path]:
+    """Where the installed models' score tables live, (after the seam and the long tables, the walk-forward tables before it):
+    `phase_v2.model_book.scores_dir` and `selection_scores_dir`, by default the V6.6.9 install's. A round's own evidence folder stays its own:
+    an install of other models points here instead of overwriting it (V6.7.2)."""
+    book = (config.get("phase_v2") or {}).get("model_book") or {}
+    return Path(root) / str(book.get("scores_dir", "ml/evaluation/v669/scores")), Path(root) / str(book.get("selection_scores_dir", "ml/evaluation/v650/scores"))
+
+
+INSTALLED_TABLES = ("ml_a1", "ml_a2", "ml_a3")
+
+
+def legacy_moe_enabled(config: Mapping[str, Any]) -> bool:
+    """`phase_v2.model_book.legacy_moe.enabled` (V6.7.2, R-MOE1; default off): the book's ml_a1 slot trades ml_x1, the installed ml_a1
+    combined with the regime experts' gate blend, instead of ml_a1 alone."""
+    return bool(((((config.get("phase_v2") or {}).get("model_book") or {}).get("legacy_moe")) or {}).get("enabled", False))
+
+
+def installed_long_sources(root: Path, config: Mapping[str, Any]) -> dict[str, Path]:
+    """The long score file each of the book's table slots reads (the decision scripts' one source): `long_a1/a2/a3.csv` in the installed
+    scores folder, with ml_a1's slot on `long_x1.csv` while the legacy mixture of experts is on."""
+    scores, _selection = installed_score_dirs(root, config)
+    sources = {name: scores / f"long_{name[-2:]}.csv" for name in INSTALLED_TABLES}
+    if legacy_moe_enabled(config):
+        sources["ml_a1"] = scores / "long_x1.csv"
+    return sources
+
+
+def expert_inputs(root: Path) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """The installed regime experts as main.py loads them: each one's `model_weights.json` (None when absent), the experts' training
+    metrics the gate reads, and the live input order (`ml/feature_schema.json`)."""
+    from moe.gating import EXPERT_NAMES
+
+    ml = Path(root) / "ml"
+    exports = {name: (json.loads(path.read_text(encoding="utf-8")) if (path := ml / "expert_models" / name / "model_weights.json").exists() else None)
+               for name in EXPERT_NAMES}
+    metrics = read_json(ml / "expert_training_metrics.json", {})
+    schema = read_json(ml / "feature_schema.json", {})
+    return exports, metrics, list(schema.get("model_input_names") or schema.get("feature_names") or [])
+
+
+def installed_moe_tables(root: Path, config: Mapping[str, Any], dataset: pd.DataFrame, inst_a1: pd.DataFrame, *, start: str, end: str) -> dict[str, pd.DataFrame]:
+    """R-MOE1's two tables on [start, end] from the installed experts: `inst_m1` (the gate's blend) and `inst_x1` (it combined with
+    `inst_a1`). `dataset` holds the live inputs and the regime one-hots."""
+    exports, metrics, names = expert_inputs(root)
+    gating = (config.get("phase_v2") or {}).get("gating_network") or config.get("gating_network") or {}
+    moe = research.legacy_moe_table(dataset, exports, metrics, start=start, end=end, feature_names=names, universe=research.universe_tickers(config),
+                                    excluded=tuple(gating.get("disabled_experts") or ()))
+    return {"inst_m1": moe, "inst_x1": research.combined_table(inst_a1, moe)}
+
+
+def moe_dataset_columns(root: Path) -> list[str]:
+    """The dataset columns R-MOE1's tables read: the live inputs and the regime one-hots."""
+    _exports, _metrics, names = expert_inputs(root)
+    return list(dict.fromkeys([*names, *(column for columns in research.REGIME_COLUMNS.values() for column in columns)]))
+
+
 def combine_score_files(selection: Path, verification: Path, destination: Path, *, last_selection: str) -> Path:
     """One score file over both windows: the selection tables up to `last_selection`, then the installed models' rows. The seam is the model change."""
     first = pd.read_csv(selection, dtype={"date": str, "ticker": str})

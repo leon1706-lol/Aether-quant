@@ -22,19 +22,31 @@ Training without the training stack: splits, purges, purged folds, yearly window
         - group_table
         - is_finished
         - list_runs
+        - load_queue
         - log_peak
         - mark_done
         - memory_profile
         - monthly_slope
+        - pid_alive
         - process_memory_mb
         - profile_summary
         - purge_label_overlap
         - purge_label_overlap_calendar
         - purged_embargoed_folds
+        - queue_add
+        - queue_next_run
+        - queue_recover
+        - queue_retry
+        - queue_runner_pid
+        - queue_summary
         - rank_inputs
         - read_csv_float32
+        - read_queue_commands
         - render_runs
         - residualise_signal
+        - run_queue
+        - save_queue
         - sequence_window_index
+        - start_queue_detached
         - start_record
         - update_record

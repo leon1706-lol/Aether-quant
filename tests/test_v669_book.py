@@ -98,7 +98,8 @@ def _scores_world(book, monkeypatch, tmp_path, *, problems):
 
     monkeypatch.setattr(dataset_io, "read_dataset_columns", read)
     monkeypatch.setattr(book.research, "installed_score_tables", tables)
-    monkeypatch.setattr(book, "long_sources", lambda: seen.update(long=True))
+    monkeypatch.setattr(book, "long_sources", lambda: seen.update(evidence=True))
+    monkeypatch.setattr(book, "write_installed_long", lambda scores, selection, legacy_moe=False: seen.update(long=(scores, selection), legacy_moe=legacy_moe))
     return seen
 
 
@@ -109,10 +110,24 @@ def test_the_installed_scores_need_the_pinned_models_and_write_one_file_per_tabl
     seen = _scores_world(book, monkeypatch, tmp_path, problems=[])
     assert book.main(["scores", "--through", "2026-11-13"]) == 0
     assert seen["kwargs"]["end"] == "2026-11-13" and seen["kwargs"]["start"] == research.VERIFICATION[0] and seen["start"] == "2023-03-01"
-    assert seen["columns"][:2] == ["date", "ticker"] and seen["long"] is True
+    assert seen["columns"][:2] == ["date", "ticker"] and seen["long"] == (book.SCORES, book.ROOT / "ml" / "evaluation" / "v650" / "scores")
     assert (book.SCORES / "inst_a1.csv").read_text(encoding="utf-8").startswith("date,ticker,score")
     assert "inst_a1: 1 rows" in capsys.readouterr().out
     assert book.main(["scores"]) == 0 and seen["kwargs"]["end"] == research.VERIFICATION[1]
+    config = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    (tmp_path / "config.json").write_text(json.dumps({**config, "phase_v2": {"model_book": {"scores_dir": "ml/evaluation/v672/scores", "selection_scores_dir": "wf"}}}), encoding="utf-8")
+    assert book.main(["scores"]) == 0 and (tmp_path / "ml" / "evaluation" / "v672" / "scores" / "inst_a1.csv").exists()
+    assert seen["long"] == (tmp_path / "ml" / "evaluation" / "v672" / "scores", tmp_path / "wf") and "evidence" not in seen, "another install never rewrites V6.6.9's own tables"
+
+
+def test_the_installed_long_tables_join_the_walk_forward_and_the_installed_rows(book, tmp_path):
+    for folder, date in (("wf", "2023-06-30"), ("inst", "2023-07-03")):
+        (tmp_path / folder).mkdir()
+        for name in book.TABLES:
+            file = f"{name}.csv" if folder == "wf" else f"inst_{name[-2:]}.csv"
+            pd.DataFrame({"date": [date], "ticker": ["A"], "score": [0.5]}).to_csv(tmp_path / folder / file, index=False)
+    book.write_installed_long(tmp_path / "inst", tmp_path / "wf")
+    assert list(pd.read_csv(tmp_path / "inst" / "long_a2.csv")["date"]) == ["2023-06-30", "2023-07-03"]
 
 
 def test_verification_prints_everything_but_the_phases(book, monkeypatch, capsys):
@@ -252,3 +267,27 @@ def test_registering_adds_g0006_and_records_the_shares_only_for_an_installed_boo
     shares.clear()
     assert book.main(["register"]) == 0 and calls["installed"] is False and shares == {}
     assert '"added": true' in capsys.readouterr().out
+
+
+def test_with_the_legacy_moe_on_the_scores_add_its_tables_and_long_x1(book, monkeypatch, tmp_path):
+    """V6.7.2 (R-MOE1): `phase_v2.model_book.legacy_moe` on, `scores` also builds inst_m1 and inst_x1 from the installed experts."""
+    seen = _scores_world(book, monkeypatch, tmp_path, problems=[])
+    config = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    (tmp_path / "config.json").write_text(json.dumps({**config, "phase_v2": {"model_book": {"legacy_moe": {"enabled": True}}}}), encoding="utf-8")
+    monkeypatch.setattr(book.rnd, "moe_dataset_columns", lambda root: ["g", "regime_trend_bullish"])
+    moe = pd.DataFrame({"date": ["2023-07-03"], "ticker": ["A"], "score": [0.6]})
+    monkeypatch.setattr(book.rnd, "installed_moe_tables", lambda root, config, dataset, inst_a1, start, end: seen.update(moe_end=end) or {"inst_m1": moe, "inst_x1": moe})
+    assert book.main(["scores", "--through", "2026-11-20"]) == 0
+    assert {"g", "regime_trend_bullish", "f"} <= set(seen["columns"]) and seen["moe_end"] == "2026-11-20" and seen["legacy_moe"] is True
+    assert (book.SCORES / "inst_x1.csv").exists() and (book.SCORES / "inst_m1.csv").exists()
+
+
+def test_the_long_x1_table_joins_the_walk_forward_ml_a1_and_inst_x1(book, tmp_path):
+    for folder, date in (("wf", "2023-06-30"), ("inst", "2023-07-03")):
+        (tmp_path / folder).mkdir()
+        for name in book.TABLES:
+            file = f"{name}.csv" if folder == "wf" else f"inst_{name[-2:]}.csv"
+            pd.DataFrame({"date": [date], "ticker": ["A"], "score": [0.5]}).to_csv(tmp_path / folder / file, index=False)
+    pd.DataFrame({"date": ["2023-07-03"], "ticker": ["A"], "score": [0.9]}).to_csv(tmp_path / "inst" / "inst_x1.csv", index=False)
+    book.write_installed_long(tmp_path / "inst", tmp_path / "wf", legacy_moe=True)
+    assert pd.read_csv(tmp_path / "inst" / "long_x1.csv")["score"].tolist() == [0.5, 0.9]

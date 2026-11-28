@@ -10,7 +10,7 @@ import pytest
 from lab import model_templates as mt
 
 
-@pytest.mark.parametrize("template", ["mlp", "multitask", "tcn", "linear"])
+@pytest.mark.parametrize("template", ["mlp", "multitask", "tcn", "linear", "moe"])
 def test_every_template_writes_its_folder(tmp_path, template):
     written = mt.new_model(tmp_path, "m1", template)
     folder = tmp_path / "models" / "m1"

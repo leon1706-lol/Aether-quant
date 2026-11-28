@@ -40,11 +40,13 @@ from evaluation.leakage_audit import audit_leakage, identity_check, label_shuffl
 from evaluation.model_book_research import (
     book_trials,
     candidate_pool,
+    combined_table,
     control_trials,
     daily_rank,
     install_verdict,
     installed_score_tables,
     is_eligible,
+    legacy_moe_table,
     load_score_table,
     mix_trials,
     model_settings,
@@ -73,6 +75,23 @@ from evaluation.premia_research import (
 from evaluation.research_harness import block_bootstrap_mean_ci, evaluate_signal, ic_summary
 from evaluation.research_probes import fit_hgb_rank, fit_ridge_rank, load_research_frame, predict_scores
 from evaluation.sim_lean_calibration import daily_gap_breakdown, gap_report, rung_attribution
+from evaluation.stack_diagnostics import (
+    daily_ic_matrix,
+    epoch_selection_report,
+    epoch_wins,
+    gate_report,
+    head_dispersion,
+    information_funnel,
+    legacy_moe_reachability,
+    monitored_history,
+    selection_noise,
+    table_ic_report,
+)
+from evaluation.stack_round import (
+    paired_block_bootstrap,
+    sharpe_band,
+    stationary_bootstrap_indices,
+)
 from evaluation.trial_ledger import append_trial, candidate_ids, deflation_inputs, legacy_trials, project_deflation_inputs, read_ledger
 from evaluation.trial_registry import build_registry, collect_trials, dedupe
 from evaluation.wide_context import (
@@ -97,6 +116,19 @@ from evaluation.wide_context import (
 
 __all__ = [
     "project_deflation_inputs",
+    "epoch_wins",
+    "daily_ic_matrix",
+    "epoch_selection_report",
+    "gate_report",
+    "head_dispersion",
+    "information_funnel",
+    "legacy_moe_reachability",
+    "monitored_history",
+    "selection_noise",
+    "table_ic_report",
+    "paired_block_bootstrap",
+    "sharpe_band",
+    "stationary_bootstrap_indices",
     "FACTOR_COLUMNS",
     "ResearchContext",
     "WideCell",
@@ -120,6 +152,7 @@ __all__ = [
     "candidate_pool",
     "class_breadth",
     "collect_trials",
+    "combined_table",
     "control_trials",
     "crypto_cell",
     "crypto_ic",
@@ -150,6 +183,7 @@ __all__ = [
     "install_verdict",
     "installed_score_tables",
     "is_eligible",
+    "legacy_moe_table",
     "label_shuffle_check",
     "lag_onto",
     "learning_curve",

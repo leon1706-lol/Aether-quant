@@ -31,12 +31,102 @@ def set_seed(seed: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def build_optimizer(model: nn.Module, training_config: dict[str, Any]) -> torch.optim.Optimizer:
-    """Dispatches on training_config["optimizer"] in {"adam", "adamw"} -
+OPTIMIZERS = ("adam", "adamw", "radam", "radam_lookahead", "sam_adamw")
+
+
+class SAM:
+    """Sharpness-aware minimisation (Foret et al. 2021) around a base optimizer. `first_step` moves every weight `rho` along its
+    normalised gradient (the worst nearby point), the caller takes a second gradient there, and `step` restores the weights and
+    steps the base optimizer with that gradient. A plain wrapper, not a torch Optimizer: the scheduler acts on `base_optimizer`."""
+
+    def __init__(self, base_optimizer: torch.optim.Optimizer, rho: float = 0.05) -> None:
+        if not rho > 0:
+            raise ValueError(f"SAM needs rho > 0, got {rho}")
+        self.base_optimizer = base_optimizer
+        self.rho = float(rho)
+        self._perturbation: dict[torch.Tensor, torch.Tensor] = {}
+
+    @property
+    def param_groups(self) -> list[dict]:
+        return self.base_optimizer.param_groups
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        self.base_optimizer.zero_grad(set_to_none=set_to_none)
+
+    @torch.no_grad()
+    def first_step(self) -> None:
+        grads = [p.grad for group in self.param_groups for p in group["params"] if p.grad is not None]
+        if not grads:
+            return
+        scale = self.rho / (float(torch.norm(torch.stack([grad.norm(2) for grad in grads]), 2)) + 1e-12)
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.grad is not None:
+                    shift = p.grad * scale
+                    p.add_(shift)
+                    self._perturbation[p] = shift
+
+    @torch.no_grad()
+    def step(self) -> None:
+        for p, shift in self._perturbation.items():
+            p.sub_(shift)
+        self._perturbation = {}
+        self.base_optimizer.step()
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"base": self.base_optimizer.state_dict(), "rho": self.rho}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.base_optimizer.load_state_dict(state["base"])
+        self.rho = float(state["rho"])
+
+
+class Lookahead:
+    """Lookahead (Zhang et al. 2019): every `k` base steps the slow weights move `alpha` of the way to the fast ones, and the fast
+    weights restart from them. A plain wrapper, not a torch Optimizer: the scheduler acts on `base_optimizer`."""
+
+    def __init__(self, base_optimizer: torch.optim.Optimizer, k: int = 5, alpha: float = 0.5) -> None:
+        if int(k) < 1 or not 0 < float(alpha) <= 1:
+            raise ValueError(f"Lookahead needs k >= 1 and 0 < alpha <= 1, got k={k}, alpha={alpha}")
+        self.base_optimizer = base_optimizer
+        self.k, self.alpha, self.counter = int(k), float(alpha), 0
+        self.slow = [[p.detach().clone() for p in group["params"]] for group in base_optimizer.param_groups]
+
+    @property
+    def param_groups(self) -> list[dict]:
+        return self.base_optimizer.param_groups
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        self.base_optimizer.zero_grad(set_to_none=set_to_none)
+
+    @torch.no_grad()
+    def step(self) -> None:
+        self.base_optimizer.step()
+        self.counter += 1
+        if self.counter % self.k:
+            return
+        for slow_group, group in zip(self.slow, self.param_groups, strict=True):
+            for slow, p in zip(slow_group, group["params"], strict=True):
+                slow.add_(p - slow, alpha=self.alpha)
+                p.copy_(slow)
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"base": self.base_optimizer.state_dict(), "slow": [[t.clone() for t in group] for group in self.slow],
+                "counter": self.counter, "k": self.k, "alpha": self.alpha}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.base_optimizer.load_state_dict(state["base"])
+        self.slow = [[t.clone() for t in group] for group in state["slow"]]
+        self.counter, self.k, self.alpha = int(state["counter"]), int(state["k"]), float(state["alpha"])
+
+
+def build_optimizer(model: nn.Module, training_config: dict[str, Any]) -> torch.optim.Optimizer | SAM | Lookahead:
+    """Dispatches on training_config["optimizer"] (OPTIMIZERS) -
     "adam" is the FUNCTION default (preserving every existing caller's
     behavior byte-for-byte when the config key is absent), "adamw" is
     config.json's new default for the multitask/sequence trainers
-    specifically.
+    specifically; any other name is Adam. V6.7.2 adds "radam" (decoupled decay), "radam_lookahead"
+    (`lookahead_k`, `lookahead_alpha`) and "sam_adamw" (`sam_rho`).
 
     GUARDRAIL: weight_decay under AdamW is DECOUPLED from the learning
     rate (Loshchilov & Hutter 2019) - not comparable to the same numeric
@@ -49,23 +139,45 @@ def build_optimizer(model: nn.Module, training_config: dict[str, Any]) -> torch.
     weight_decay = float(training_config.get("weight_decay", 0.0001))
     if optimizer_name == "adamw":
         return torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    if optimizer_name in ("radam", "radam_lookahead"):
+        radam = torch.optim.RAdam(model.parameters(), lr=learning_rate, weight_decay=weight_decay, decoupled_weight_decay=True)
+        if optimizer_name == "radam":
+            return radam
+        return Lookahead(radam, k=int(training_config.get("lookahead_k", 5)), alpha=float(training_config.get("lookahead_alpha", 0.5)))
+    if optimizer_name == "sam_adamw":
+        return SAM(torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay), rho=float(training_config.get("sam_rho", 0.05)))
     return torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
 
 
-def build_lr_scheduler(optimizer: torch.optim.Optimizer, training_config: dict[str, Any], max_epochs: int) -> torch.optim.lr_scheduler.LRScheduler | None:
+def optimizer_step(optimizer: torch.optim.Optimizer | SAM | Lookahead, compute_loss: Any) -> torch.Tensor:
+    """One training step: zero the gradients, `compute_loss()` (forward and loss), backward, step. SAM takes the second forward
+    and backward at its perturbed weights. Returns the first loss, detached."""
+    optimizer.zero_grad()
+    loss = compute_loss()
+    loss.backward()
+    if isinstance(optimizer, SAM):
+        optimizer.first_step()
+        optimizer.zero_grad()
+        compute_loss().backward()
+    optimizer.step()
+    return loss.detach()
+
+
+def build_lr_scheduler(optimizer: torch.optim.Optimizer | SAM | Lookahead, training_config: dict[str, Any], max_epochs: int) -> torch.optim.lr_scheduler.LRScheduler | None:
     """Dispatches on training_config["lr_schedule"] in {"none", "cosine"} -
     "none" is the FUNCTION default (returns None - a caller that never
     calls scheduler.step() is completely unaffected by this function
     existing). "cosine" is config.json's new default: CosineAnnealingLR
     decaying the optimizer's current LR down to lr * lr_min_factor over
-    max_epochs."""
+    max_epochs. A SAM or Lookahead wrapper schedules its base optimizer."""
     schedule_name = str(training_config.get("lr_schedule", "none")).lower()
     if schedule_name != "cosine":
         return None
+    target = getattr(optimizer, "base_optimizer", optimizer)
     lr_min_factor = float(training_config.get("lr_min_factor", 0.05))
-    base_lr = float(optimizer.param_groups[0]["lr"])
+    base_lr = float(target.param_groups[0]["lr"])
     return torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(int(max_epochs), 1), eta_min=base_lr * lr_min_factor
+        target, T_max=max(int(max_epochs), 1), eta_min=base_lr * lr_min_factor
     )
 
 
@@ -128,6 +240,198 @@ def smoothed_metric(history: list[dict], key: str, window: int) -> float | None:
     window = max(int(window), 1)
     recent = values[-window:]
     return sum(recent) / len(recent)
+
+
+def early_stop_heads(training_config: dict[str, Any]) -> list[str]:
+    """The heads early stopping watches: `early_stop_heads` when set (V6.7.2), else the single `early_stop_head` (default rank_20d)."""
+    heads = training_config.get("early_stop_heads")
+    if heads:
+        return [str(head) for head in heads]
+    return [str(training_config.get("early_stop_head", "rank_20d"))]
+
+
+def monitored_metric_key(heads: list[str], early_stop_metric: str) -> str:
+    """The history key of the monitored metric. One head keeps the pre-V6.7.2 key exactly; several join with '+'."""
+    suffix = "_non_overlapping_mean_ic" if early_stop_metric == "rank_ic_non_overlapping" else "_mean_ic"
+    return f"validation_{'+'.join(heads)}{suffix}"
+
+
+def composite_head_metric(head_results: dict[str, dict | None], heads: list[str]) -> float | None:
+    """The mean of the listed heads' `mean_ic`; None when any head has none or a non-finite one (a missing IC is not a zero)."""
+    values = []
+    for head in heads:
+        result = head_results.get(head)
+        value = None if not result else result.get("mean_ic")
+        if value is None or not np.isfinite(float(value)):
+            return None
+        values.append(float(value))
+    return sum(values) / len(values) if values else None
+
+
+def neighbourhood_average(states: dict[int, dict[str, Any]], best_epoch: int, half_width: int) -> tuple[dict[str, Any], list[int]]:
+    """The elementwise mean of the stored epoch states within `half_width` epochs of `best_epoch` (V6.7.2, SWA around the best epoch).
+    Non-float tensors keep the best epoch's value. Returns the averaged state and the epochs it averaged."""
+    if best_epoch not in states:
+        raise ValueError(f"the best epoch {best_epoch} has no stored state")
+    epochs = sorted(epoch for epoch in states if abs(epoch - best_epoch) <= max(int(half_width), 0))
+    averaged = {}
+    for key, value in states[best_epoch].items():
+        if torch.is_floating_point(value):
+            averaged[key] = torch.stack([states[epoch][key] for epoch in epochs]).mean(dim=0)
+        else:
+            averaged[key] = value.clone()
+    return averaged, epochs
+
+
+class EpochStateWindow:
+    """The epoch states SWA "around_best" needs: the trailing `half_width` epochs before the current best and up to `half_width` after
+    it. `observe` is called once per epoch, after the best-epoch decision. Its state survives a checkpoint (`to_state`/`from_state`)."""
+
+    def __init__(self, half_width: int) -> None:
+        self.half_width = max(int(half_width), 0)
+        self.recent: list[tuple[int, dict[str, Any]]] = []
+        self.best_epoch: int | None = None
+        self.kept: dict[int, dict[str, Any]] = {}
+
+    def observe(self, epoch: int, state: dict[str, Any], *, is_best: bool) -> None:
+        clone = {key: value.detach().clone() for key, value in state.items()}
+        self.recent = [*self.recent, (epoch, clone)][-(self.half_width + 1):]
+        if is_best:
+            self.best_epoch = epoch
+            self.kept = {past: past_state for past, past_state in self.recent if past >= epoch - self.half_width}
+        elif self.best_epoch is not None and epoch <= self.best_epoch + self.half_width:
+            self.kept[epoch] = clone
+
+    def average(self) -> tuple[dict[str, Any] | None, list[int]]:
+        if self.best_epoch is None:
+            return None, []
+        return neighbourhood_average(self.kept, self.best_epoch, self.half_width)
+
+    def to_state(self) -> dict[str, Any]:
+        return {"half_width": self.half_width, "recent": self.recent, "best_epoch": self.best_epoch, "kept": self.kept}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any] | None, half_width: int) -> EpochStateWindow:
+        window = cls(half_width)
+        if state:
+            window.recent, window.best_epoch, window.kept = list(state["recent"]), state["best_epoch"], dict(state["kept"])
+        return window
+
+
+class EarlyStopMonitor:
+    """What early stopping watches, shared by train_sequence.py and train_multitask.py. `early_stop_metric` "rank_ic" is the daily
+    rank IC of every validation date; "rank_ic_non_overlapping" every head's stride (about 18-27 dates on a one-year split). With
+    `early_stop_heads` the monitored value is the mean over those heads (V6.7.2). `log_epoch_daily_ic` keeps every epoch's daily IC
+    series per head for `stack_diagnostics.selection_noise`. `rank_ic` is train.compute_rank_ic."""
+
+    def __init__(self, training_config: dict[str, Any], head_specs: dict[str, Any], horizon_head_config: dict[str, Any], rank_ic: Any) -> None:
+        self.metric = str(training_config.get("early_stop_metric", "rank_ic"))
+        self.heads = early_stop_heads(training_config)
+        self.smoothing = int(training_config.get("early_stop_smoothing_epochs", 1))
+        self.active = self.metric in ("rank_ic", "rank_ic_non_overlapping") and all(
+            head in horizon_head_config and head in head_specs and horizon_head_config[head].get("enabled", True) for head in self.heads
+        )
+        self.key = monitored_metric_key(self.heads, self.metric)
+        self.log_daily = bool(training_config.get("log_epoch_daily_ic", False))
+        self.daily_rows: list[dict[str, Any]] = []
+        self._specs, self._rank_ic = head_specs, rank_ic
+
+    def stride(self, head: str) -> int:
+        return int(self._specs[head][2]) if self.metric == "rank_ic_non_overlapping" else 1
+
+    def measure(self, outputs: dict[str, Any], targets: dict[str, Any], dates: Any) -> tuple[float | None, dict[str, dict]]:
+        results = {head: self._rank_ic(outputs[head], targets[head], dates, non_overlapping_stride=self.stride(head)) for head in self.heads}
+        return composite_head_metric(results, self.heads), results
+
+    def record(self, epoch: int, history_entry: dict[str, Any], outputs: dict[str, Any], targets: dict[str, Any], dates: Any) -> None:
+        """Adds the epoch's monitored value to `history_entry` (and keeps its daily IC when logging)."""
+        if not self.active:
+            return
+        value, results = self.measure(outputs, targets, dates)
+        if value is not None:
+            history_entry[self.key] = value
+        if self.metric == "rank_ic" and "rank_20d" in results:
+            history_entry["validation_rank_20d_mean_ic"] = results["rank_20d"]["mean_ic"]
+        if self.log_daily:
+            for head in self.heads:
+                daily = results[head] if self.stride(head) == 1 else self._rank_ic(outputs[head], targets[head], dates, non_overlapping_stride=1)
+                self.daily_rows.append({"epoch": int(epoch), "head": head, "ic_values": [float(value) for value in daily["ic_values"]]})
+
+    def candidate(self, history: list[dict], validation_loss: float) -> float:
+        """The value the best-epoch rule compares: the smoothed monitored IC, or minus the validation loss without one."""
+        if self.active:
+            smoothed = smoothed_metric(history, self.key, self.smoothing)
+            if smoothed is not None:
+                return smoothed
+        return -float(validation_loss)
+
+    def raw_value(self, history: list[dict], epoch: int) -> float | None:
+        """The unsmoothed monitored value the history holds for `epoch`."""
+        return next((entry.get(self.key) for entry in history if entry.get("epoch") == epoch), None)
+
+    def write_daily(self, path: Any) -> None:
+        """epoch_daily_ic.csv in long form (epoch, head, date_index, ic); nothing when not logging."""
+        if not self.daily_rows:
+            return
+        rows = [{"epoch": row["epoch"], "head": row["head"], "date_index": index, "ic": value}
+                for row in self.daily_rows for index, value in enumerate(row["ic_values"])]
+        pd.DataFrame(rows, columns=["epoch", "head", "date_index", "ic"]).to_csv(path, index=False, lineterminator="\n")
+
+
+class SwaController:
+    """Weight averaging for both trainers. Mode "fixed" (the default, unchanged) averages every epoch from `start_epoch_fraction` of
+    the maximum and replaces the early-stopped weights; early stopping usually ends the run first, so it rarely averages anything.
+    Mode "around_best" (V6.7.2) averages the epochs within `half_width` of the best epoch and keeps the average only when its
+    validation metric is at least the best epoch's."""
+
+    def __init__(self, training_config: dict[str, Any], max_epochs: int) -> None:
+        config = training_config.get("swa", {})
+        self.enabled = bool(config.get("enabled", False))
+        self.mode = str(config.get("mode", "fixed"))
+        if self.mode not in ("fixed", "around_best"):
+            raise ValueError(f"unknown swa.mode {self.mode!r}: fixed or around_best")
+        self.half_width = int(config.get("half_width", 2))
+        fraction = float(config.get("start_epoch_fraction", 0.7))
+        self.start_epoch = max(1, int(round(max_epochs * fraction))) if self.enabled and self.mode == "fixed" else None
+        self.state: dict[str, Any] | None = None
+        self.count = 0
+        self.window = EpochStateWindow(self.half_width) if self.enabled and self.mode == "around_best" else None
+
+    def observe(self, epoch: int, model_state: dict[str, Any], *, is_best: bool) -> None:
+        if self.start_epoch is not None and epoch >= self.start_epoch:
+            self.state, self.count = swa_accumulate(self.state, model_state, self.count)
+        if self.window is not None:
+            self.window.observe(epoch, model_state, is_best=is_best)
+
+    def checkpoint(self) -> dict[str, Any]:
+        return {"swa_state": self.state, "swa_count": self.count, "swa_window": self.window.to_state() if self.window is not None else None}
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        self.state, self.count = saved["swa_state"], saved["swa_count"]
+        if self.window is not None:
+            self.window = EpochStateWindow.from_state(saved.get("swa_window"), self.half_width)
+
+    def finalize(self, best_state: dict[str, Any] | None, evaluate: Any, best_metric: float | None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """The weights to keep and the report for the training metrics. `evaluate(state)` gives a state's validation metric."""
+        report: dict[str, Any] = {"enabled": self.enabled, "epochs_averaged": self.count if self.enabled else 0}
+        if self.window is None:
+            return (swa_finalize(self.state) if self.enabled and self.state is not None else best_state), report
+        averaged, epochs = self.window.average()
+        report.update(mode="around_best", candidate_epochs=epochs, kept=False, epochs_averaged=0)
+        if averaged is None or len(epochs) < 2:
+            return best_state, report
+        metric = evaluate(averaged)
+        report.update(averaged_metric=metric, best_epoch_metric=best_metric)
+        if metric is not None and best_metric is not None and metric >= best_metric:
+            report.update(kept=True, epochs_averaged=len(epochs))
+            return averaged, report
+        return best_state, report
+
+
+def auxiliary_loss(model: nn.Module) -> torch.Tensor | None:
+    """A model's extra training loss (the MoE heads' load balance), or None for a model without one."""
+    method = getattr(model, "auxiliary_loss", None)
+    return method() if callable(method) else None
 
 
 def is_new_best_epoch(

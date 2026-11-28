@@ -77,6 +77,7 @@ ml/datasets/
 ml/expert_datasets/
 ml/expert_models/
 ml/versions/
+ml/queue/
 # Manual pre-rank-pivot snapshot (rollback point for the Stage 1-5
 # rank-pivot roadmap work, development/Problems.md#43) - a local backup,
 # never meant to be committed.
@@ -91,6 +92,8 @@ ml/_backup_pre_v528_gate_aware_smoke_test/
 ml/_backup_pre_v529_full_retrain/
 # Backups of the installed models (model.pt, scaler.pkl, the weights): production models are never published (V6.6.10).
 ml/backups/*.zip
+# and the datasets an install moves aside (V6.7.2: ml/backups/pre_install_v672_datasets/, about 1.5 GB)
+ml/backups/*/
 ml/model.pt
 ml/scaler.pkl
 ml/*.pkl

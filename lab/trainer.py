@@ -157,11 +157,14 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
     torch = require_torch()
     from lab.losses import compute_cross_sectional_ranking_loss
     from lab.training_utils import (
+        EpochStateWindow,
+        auxiliary_loss,
         build_cross_sectional_date_batches,
         build_date_group_ids,
         build_lr_scheduler,
         build_optimizer,
         is_new_best_epoch,
+        optimizer_step,
         select_device,
         set_seed,
         smoothed_metric,
@@ -179,12 +182,22 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
     history: list[dict] = []
     best_state, best_epoch, best_smoothed = None, -1, None
     start_epoch = 0
+    # V6.7.2: train.swa = "around_best" averages the epochs within swa_half_width of the best one (kept only if no worse on validation)
+    window = EpochStateWindow(train["swa_half_width"]) if train["swa"] == "around_best" else None
     if checkpoint is not None and checkpoint.exists():
         saved = torch.load(checkpoint, weights_only=False)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         history, best_state, best_epoch, start_epoch = saved["history"], saved["best_state"], saved["best_epoch"], saved["epoch"] + 1
         best_smoothed = saved["best_smoothed"]
+        if window is not None:
+            window = EpochStateWindow.from_state(saved.get("swa_window"), train["swa_half_width"])
+
+    def batch_loss(rows: np.ndarray, group_ids: Any) -> Any:
+        prediction = model_outputs(model(_inputs(x, rows, windows).to(device)), head)
+        loss = compute_cross_sectional_ranking_loss(prediction, torch.from_numpy(y[rows].astype(np.float32)).to(device), group_ids, loss_config)
+        extra = auxiliary_loss(model)
+        return loss if extra is None else loss + extra
     for epoch in range(start_epoch, train["epochs"]):
         model.train()
         batches = build_cross_sectional_date_batches(dates[fit_rows], batch_dates=train["batch_dates"], min_group_size=2, shuffle=True, seed=seed + epoch)
@@ -192,12 +205,7 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
         for batch in batches:
             rows = fit_rows[batch]
             group_ids = torch.from_numpy(build_date_group_ids(dates[rows]).astype(np.int64)).to(device)
-            prediction = model_outputs(model(_inputs(x, rows, windows).to(device)), head)
-            loss = compute_cross_sectional_ranking_loss(prediction, torch.from_numpy(y[rows].astype(np.float32)).to(device), group_ids, loss_config)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            losses.append(float(loss.detach()))
+            losses.append(float(optimizer_step(optimizer, lambda rows=rows, group_ids=group_ids: batch_loss(rows, group_ids))))
         if scheduler is not None:
             scheduler.step()
         ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"] if len(stop_rows) else None
@@ -208,14 +216,27 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
         if best_state is None or improved or smoothed is None:  # without validation rows the last epoch is kept
             best_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
             best_epoch, best_smoothed = epoch, smoothed if improved else best_smoothed
+        if window is not None:
+            window.observe(epoch, model.state_dict(), is_best=bool(improved))
         log(f"  epoch {epoch + 1}/{train['epochs']}: loss {history[-1]['train_loss']:.4f}, validation rank IC " + ("-" if ic is None else f"{ic:+.4f}"))
         if checkpoint is not None:
             torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "history": history, "best_state": best_state,
-                        "best_epoch": best_epoch, "best_smoothed": best_smoothed, "epoch": epoch}, checkpoint)
+                        "best_epoch": best_epoch, "best_smoothed": best_smoothed, "epoch": epoch,
+                        "swa_window": window.to_state() if window is not None else None}, checkpoint)
         if epoch - best_epoch >= train["patience"]:
             log(f"  early stop: no better validation IC for {train['patience']} epochs (best epoch {best_epoch + 1})")
             break
     model.load_state_dict(best_state)
+    if window is not None and len(stop_rows):
+        averaged, epochs = window.average()
+        if averaged is not None and len(epochs) > 1:
+            best_ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"]
+            model.load_state_dict(averaged)
+            averaged_ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"]
+            kept = averaged_ic >= best_ic
+            if not kept:
+                model.load_state_dict(best_state)
+            log(f"  swa around the best epoch ({len(epochs)} epochs): validation rank IC {averaged_ic:+.4f} against {best_ic:+.4f}, " + ("kept" if kept else "not kept"))
     return model, history
 
 

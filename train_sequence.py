@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import gc
 import json
 import logging
@@ -54,6 +55,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
+from lab.training_utils import EarlyStopMonitor, SwaController, auxiliary_loss, optimizer_step
 from performance_probe import install_sigterm_witness
 from retraining.slicing import PROFILES, gather_windows, log_peak, memory_profile, read_csv_float32, sequence_window_index
 from train import (
@@ -88,9 +90,6 @@ from train import (
     row_context_targets,
     run_net_performance_simulation,
     set_seed,
-    smoothed_metric,
-    swa_accumulate,
-    swa_finalize,
 )
 
 LOGGER = logging.getLogger("aether_quant.train_sequence")
@@ -412,9 +411,6 @@ def main() -> int:
         risk_off_override_min_severity = float(
             full_config.get("phase_v2", {}).get("regime_detection", {}).get("risk_off_override_min_severity") or 0.0
         )
-        swa_config = training_config.get("swa", {})
-        swa_enabled = bool(swa_config.get("enabled", False))
-        swa_start_epoch_fraction = float(swa_config.get("start_epoch_fraction", 0.7))
         early_stop_head = str(training_config.get("early_stop_head", "rank_20d"))
         early_stop_smoothing_epochs = int(training_config.get("early_stop_smoothing_epochs", 1))
         label_noise_std = float(training_config.get("label_noise_std", 0.0))
@@ -562,6 +558,9 @@ def main() -> int:
             kernel_size=kernel_size,
             dropout=dropout,
             normalization=normalization,
+            residual=bool(training_config.get("residual", False)),
+            moe=training_config.get("moe"),
+            feature_names=feature_names,
         ).to(device)
 
         # V5.1 Phase 3 (item 11) - "adam" is build_optimizer()'s own
@@ -569,9 +568,7 @@ def main() -> int:
         # call this replaces, when training_config has no "optimizer" key).
         optimizer = build_optimizer(model, training_config)
         scheduler = build_lr_scheduler(optimizer, training_config, max_epochs)
-        swa_state: dict | None = None
-        swa_count = 0
-        swa_start_epoch = max(1, int(round(max_epochs * swa_start_epoch_fraction))) if swa_enabled else None
+        swa = SwaController(training_config, max_epochs)
         train_split_frame = eligible[eligible["split"] == "train"]
         positive_count = max(float(train_split_frame["target_direction"].sum()), 1.0)
         negative_count = max(float(len(train_split_frame) - train_split_frame["target_direction"].sum()), 1.0)
@@ -603,16 +600,8 @@ def main() -> int:
         # valid choice regardless of what this key says.
         # See train_multitask.py's identical block for the full rationale
         # on early_stop_head/early_stop_smoothing_epochs.
-        early_stop_metric = str(training_config.get("early_stop_metric", "rank_ic"))
-        monitor_rank_ic = (
-            early_stop_metric in ("rank_ic", "rank_ic_non_overlapping")
-            and early_stop_head in horizon_head_config
-            and early_stop_head in HORIZON_HEAD_SPECS
-            and horizon_head_config[early_stop_head].get("enabled", True)
-        )
-        monitored_metric_key = f"validation_{early_stop_head}_mean_ic"
-        if early_stop_metric == "rank_ic_non_overlapping":
-            monitored_metric_key = f"validation_{early_stop_head}_non_overlapping_mean_ic"
+        monitor = EarlyStopMonitor(training_config, HORIZON_HEAD_SPECS, horizon_head_config, compute_rank_ic)
+        early_stop_metric, monitor_rank_ic = monitor.metric, monitor.active
 
         checkpoint_path = sequence_candidate_output_paths(args.version_id)["version_dir"] / "checkpoint.pt" if profile.checkpoint_every else None
         start_epoch, stopped = 1, False
@@ -624,10 +613,29 @@ def main() -> int:
                 scheduler.load_state_dict(saved["scheduler"])
             best_state, best_epoch, best_validation_metric = saved["best_state"], saved["best_epoch"], saved["best_validation_metric"]
             epochs_without_improvement, history = saved["epochs_without_improvement"], saved["history"]
-            swa_state, swa_count = saved["swa_state"], saved["swa_count"]
+            swa.restore(saved)
+            monitor.daily_rows = list(saved.get("epoch_daily_ic") or [])
             restore_rng_state(saved["rng"], label_noise_generator)
             start_epoch, stopped = int(saved["epoch"]) + 1, bool(saved["stopped"])
             LOGGER.info("train_sequence: resumed from %s after epoch %d", checkpoint_path, start_epoch - 1)
+
+        def batch_loss(features, targets, group_ids, date_weights):
+            outputs = model(features)
+            loss = compute_combined_multitask_loss(
+                outputs,
+                targets,
+                direction_criterion,
+                magnitude_loss_weight,
+                volatility_loss_weight,
+                horizon_head_config,
+                direction_loss_weight,
+                consistency_loss_weight,
+                date_group_ids=group_ids,
+                ranking_loss_config=ranking_loss_config,
+                date_weights=date_weights,
+            )
+            extra = auxiliary_loss(model)
+            return loss if extra is None else loss + extra
 
         for epoch in range(start_epoch, max_epochs + 1) if not stopped else ():
             model.train()
@@ -675,24 +683,8 @@ def main() -> int:
                 )
 
             for batch_features, batch_targets, batch_group_ids, batch_date_weights in batch_source:
-                optimizer.zero_grad()
                 batch_targets = add_rank_label_noise(batch_targets, HORIZON_HEAD_SPECS, label_noise_std, label_noise_generator)
-                outputs = model(batch_features)
-                loss = compute_combined_multitask_loss(
-                    outputs,
-                    batch_targets,
-                    direction_criterion,
-                    magnitude_loss_weight,
-                    volatility_loss_weight,
-                    horizon_head_config,
-                    direction_loss_weight,
-                    consistency_loss_weight,
-                    date_group_ids=batch_group_ids,
-                    ranking_loss_config=ranking_loss_config,
-                    date_weights=batch_date_weights,
-                )
-                loss.backward()
-                optimizer.step()
+                loss = optimizer_step(optimizer, functools.partial(batch_loss, batch_features, batch_targets, batch_group_ids, batch_date_weights))
 
                 running_loss += float(loss.item()) * len(batch_features)
                 sample_count += len(batch_features)
@@ -723,45 +715,25 @@ def main() -> int:
                 validation_outputs["direction"], validation_targets["direction"], direction_criterion, decision_threshold
             )
 
-            validation_head_ic = None
-            if monitor_rank_ic:
-                _column, _kind, head_stride = HORIZON_HEAD_SPECS[early_stop_head]
-                non_overlapping_stride = head_stride if early_stop_metric == "rank_ic_non_overlapping" else 1
-                validation_head_ic = compute_rank_ic(
-                    validation_outputs[early_stop_head],
-                    validation_targets[early_stop_head],
-                    validation_dates,
-                    non_overlapping_stride=non_overlapping_stride,
-                )
-
             history_entry = {
                 "epoch": epoch,
                 "train_loss": running_loss / max(sample_count, 1),
                 "validation_loss": float(validation_loss.item()),
                 "validation_direction_balanced_accuracy": validation_direction_metrics["balanced_accuracy"],
             }
-            if validation_head_ic is not None:
-                history_entry[monitored_metric_key] = validation_head_ic["mean_ic"]
-                if early_stop_metric == "rank_ic" and early_stop_head == "rank_20d":
-                    history_entry["validation_rank_20d_mean_ic"] = validation_head_ic["mean_ic"]
+            monitor.record(epoch, history_entry, validation_outputs, validation_targets, validation_dates)
             history.append(history_entry)
+            candidate_metric = monitor.candidate(history, float(validation_loss.item()))
 
-            if monitor_rank_ic:
-                smoothed = smoothed_metric(history, monitored_metric_key, early_stop_smoothing_epochs)
-                candidate_metric = smoothed if smoothed is not None else -float(validation_loss.item())
-            else:
-                candidate_metric = -float(validation_loss.item())
-
-            if swa_enabled and swa_start_epoch is not None and epoch >= swa_start_epoch:
-                swa_state, swa_count = swa_accumulate(swa_state, model.state_dict(), swa_count)
-
-            if is_new_best_epoch(candidate_metric, best_validation_metric, epoch, min_best_epoch):
+            is_best = is_new_best_epoch(candidate_metric, best_validation_metric, epoch, min_best_epoch)
+            if is_best:
                 best_validation_metric = candidate_metric
                 best_epoch = epoch
                 best_state = copy.deepcopy(model.state_dict())
                 epochs_without_improvement = 0
             else:
                 epochs_without_improvement += 1
+            swa.observe(epoch, model.state_dict(), is_best=is_best)
 
             stop = epoch >= min_best_epoch and epochs_without_improvement >= patience
             if checkpoint_path is not None and epoch % profile.checkpoint_every == 0:
@@ -769,13 +741,18 @@ def main() -> int:
                     "epoch": epoch, "stopped": stop, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                     "scheduler": scheduler.state_dict() if scheduler is not None else None, "best_state": best_state, "best_epoch": best_epoch,
                     "best_validation_metric": best_validation_metric, "epochs_without_improvement": epochs_without_improvement, "history": history,
-                    "swa_state": swa_state, "swa_count": swa_count, "rng": rng_state(label_noise_generator),
+                    **swa.checkpoint(), "epoch_daily_ic": monitor.daily_rows, "rng": rng_state(label_noise_generator),
                 })
             if stop:
                 break
 
-        if swa_enabled and swa_state is not None:
-            best_state = swa_finalize(swa_state)
+        def evaluate_state(state):
+            model.load_state_dict(state)
+            model.eval()
+            value, _results = monitor.measure(forward_in_batches(model, validation_features), validation_targets, validation_dates)
+            return value
+
+        best_state, swa_report = swa.finalize(best_state, evaluate_state, monitor.raw_value(history, best_epoch))
 
         if best_state is None:
             best_state = copy.deepcopy(model.state_dict())
@@ -845,7 +822,7 @@ def main() -> int:
             "row_counts": {"train": train_rows, "validation": validation_rows, "backtest": backtest_rows},
             "seed": seed,
             "best_epoch": best_epoch,
-            "early_stop_metric": f"{early_stop_head}_ic" if monitor_rank_ic else "validation_loss",
+            "early_stop_metric": f"{'+'.join(monitor.heads)}_ic" if monitor_rank_ic else "validation_loss",
             "epochs_ran": len(history),
             "loss_weights": {
                 "magnitude_loss_weight": magnitude_loss_weight,
@@ -859,9 +836,13 @@ def main() -> int:
                 "normalization": normalization,
                 "batch_mode": batch_mode,
                 "ranking_loss": ranking_loss_config,
-                "swa": {"enabled": swa_enabled, "epochs_averaged": swa_count if swa_enabled else 0},
+                "swa": swa_report,
                 "early_stop_metric": early_stop_metric,
-                "early_stop_head": early_stop_head,
+                # the heads stopping watched: early_stop_heads when set, even a single one (#434)
+                "early_stop_head": monitor.heads[0] if len(monitor.heads) == 1 else early_stop_head,
+                **({"early_stop_heads": monitor.heads} if len(monitor.heads) > 1 or "early_stop_heads" in training_config else {}),
+                **({"residual": True} if training_config.get("residual") else {}),
+                **({"moe": training_config["moe"]} if (training_config.get("moe") or {}).get("enabled") else {}),
                 "early_stop_smoothing_epochs": early_stop_smoothing_epochs,
             },
             "horizon_heads": horizon_head_config,
@@ -953,6 +934,7 @@ def main() -> int:
         paths["sequence_model"].write_text(json.dumps(model_payload, indent=2), encoding="utf-8")
         paths["sequence_feature_schema"].write_text(json.dumps(feature_schema_payload, indent=2), encoding="utf-8")
         paths["sequence_training_metrics"].write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        monitor.write_daily(paths["version_dir"] / "epoch_daily_ic.csv")
         if checkpoint_path is not None:
             checkpoint_path.unlink(missing_ok=True)
         if args.log_peak_memory:

@@ -26,7 +26,7 @@ The [models tutorial](../tutorials/04_models.ipynb) does the whole path offline,
 | Model | What it is |
 |---|---|
 | `example-crypto-mlp` | A multitask network (one hidden layer of 16) on six inputs: the 1-, 5-, 20- and 60-session returns and the 20- and 60-session volatility, each z-scored across the coins of its date |
-| `example-crypto-seq` | A causal convolutional network (two layers of 8 channels) over the last 20 sessions of the same six inputs |
+| `example-crypto-seq` | A causal convolutional network (two layers of 8 channels) over the last 20 sessions of the same six inputs; from 6.7.2 it early-stops on the daily rank IC and averages the epochs around its best one (backtest rank IC 0.141 against 0.126 before) |
 
 They are examples, not trading models: they show the format, the forward pass and the scoring path. Each zip carries a model card with its data, its windows and its backtest rank IC.
 

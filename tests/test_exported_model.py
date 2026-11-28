@@ -1118,3 +1118,59 @@ def test_row_batched_multitask_model_equals_the_per_row_interpreter():
     assert len(actual) == 7
     for want, got in zip(expected, actual, strict=False):
         assert got == pytest.approx(want, abs=1e-12)
+
+
+# V6.7.2: residual markers and mixture-of-experts heads in the interpreter
+
+
+def _plain(layers, state_dict, current):
+    return current * 2.0
+
+
+def test_residual_markers_add_the_saved_value_back_and_refuse_unbalanced_markers():
+    from inference.exported_model import _run_with_residuals
+
+    layers = [{"type": "relu"}, {"type": "residual_save"}, {"type": "relu"}, {"type": "residual_add"}]
+    assert _run_with_residuals(layers, {}, np.array([1.0]), _plain).tolist() == [6.0], "2x, then 2x of that plus it: 4 + 2"
+    assert _run_with_residuals([{"type": "relu"}], {}, np.array([1.0]), _plain).tolist() == [2.0]
+    with pytest.raises(ValueError, match="residual_add without"):
+        _run_with_residuals([{"type": "residual_add"}], {}, np.array([1.0]), _plain)
+    with pytest.raises(ValueError, match="residual_save without"):
+        _run_with_residuals([{"type": "residual_save"}], {}, np.array([1.0]), _plain)
+
+
+def _moe_state() -> dict:
+    return {"g.w": np.array([[1.0, 0.0], [0.0, 1.0]]), "g.b": np.zeros(2), "e.w": np.array([[1.0, 0.0], [0.0, 1.0]]), "e.b": np.array([0.0, 10.0])}
+
+
+def test_a_moe_head_runs_one_row_or_many_with_either_gate():
+    from inference.exported_model import _moe_head, _softmax
+
+    learned = {"type": "moe", "gate": {"kind": "learned", "weight_key": "g.w", "bias_key": "g.b"}, "experts": {"weight_key": "e.w", "bias_key": "e.b"}}
+    hidden = np.array([2.0, 0.0])
+    weights = _softmax(hidden)
+    assert _moe_head(learned, _moe_state(), hidden, None).tolist() == pytest.approx([weights[0] * 2.0 + weights[1] * 10.0])
+    by_class = {"type": "moe", "gate": {"kind": "input_onehot", "indices": [1, 2]}, "experts": {"weight_key": "e.w", "bias_key": "e.b"}}
+    raw = np.array([[9.0, 1.0, 0.0], [9.0, 0.0, 1.0], [9.0, 0.0, 0.0]])
+    out = _moe_head(by_class, _moe_state(), np.array([[2.0, 0.0]] * 3), raw)
+    assert out.shape == (3, 1) and out[:, 0].tolist() == pytest.approx([2.0, 10.0, 6.0]), "class 1, class 2, then the uniform mix"
+    with pytest.raises(ValueError, match="Unsupported MoE gate kind"):
+        _moe_head({**learned, "gate": {"kind": "topk"}}, _moe_state(), hidden, None)
+    with pytest.raises(ValueError, match="Unsupported head entry"):
+        _moe_head({"type": "attention"}, _moe_state(), hidden, None)
+
+
+def test_extended_exports_run_model_by_model_on_the_multi_model_paths(monkeypatch):
+    import inference.exported_model as em
+
+    plain = {"trunk": [{"type": "relu"}], "heads": {"rank_20d": [{"type": "relu"}]}}
+    residual = {"trunk": [{"type": "residual_save"}, {"type": "residual_add"}], "heads": {}}
+    mixed = {"trunk": [], "heads": {"rank_20d": {"type": "moe"}}}
+    assert not em.uses_extended_ops(plain) and em.uses_extended_ops(residual) and em.uses_extended_ops(mixed) and not em.uses_extended_ops({})
+    exports = [{"export": mixed}, {"export": mixed}]
+    assert em.build_multitask_models_batched_cache(exports) is None
+    calls = []
+    monkeypatch.setattr(em, "run_exported_multitask_model", lambda export, inputs: calls.append(inputs) or {"rank_20d": 1.0})
+    assert em.run_exported_multitask_models_batched(exports, [0.5]) == [{"rank_20d": 1.0}] * 2
+    assert em.run_exported_multitask_models_across_symbols(exports, [[0.5], [0.7]]) == [[{"rank_20d": 1.0}] * 2] * 2
+    assert len(calls) == 6

@@ -259,3 +259,37 @@ def test_a_failed_or_timed_out_window_trainer_marks_its_window_for_a_retry(monke
     for script in ("train_sequence.py", "train_multitask.py"):
         assert train._run_walk_forward_trainer(script, "run/window_0", *paths, timeout_seconds=5) == {"ran": True}
     assert not list(window.glob("*.failed")) and train._load_walk_forward_window_result("run", 0) is not None
+
+
+def test_a_window_trainer_that_writes_nothing_leaves_a_skip_record_and_a_window_missing_a_model_is_retried(monkeypatch, tmp_path):
+    """V6.7.2 (F4): g0007's window 4 kept a window result without its sequence model; a resumed walk-forward now retries a window
+    whose enabled trainer has neither its model and metrics nor a `.skipped` record (an exit 0 that wrote nothing)."""
+    monkeypatch.setattr(train, "ML_DIR", tmp_path / "ml")
+    window = tmp_path / "ml" / "versions" / "run" / "window_0"
+    window.mkdir(parents=True)
+    (window / "window_result.json").write_text(json.dumps({"window_result": {"w": 1}, "backtest_mcc": 0.1}), encoding="utf-8")
+    trainers = ("train_multitask", "train_sequence")
+    assert train.window_missing_trainers(window, trainers) == ["train_multitask", "train_sequence"]
+    assert train._load_walk_forward_window_result("run", 0, trainers) is None, "no trainer artifacts: retried"
+    paths = (tmp_path / "d.csv", tmp_path / "s.json", tmp_path / "c.json")
+    monkeypatch.setattr(train.subprocess, "run", lambda command, **kwargs: types.SimpleNamespace(returncode=0, stderr="", stdout="too few rows"))
+    assert train._run_walk_forward_trainer("train_sequence.py", "run/window_0", *paths, timeout_seconds=5) is None
+    assert "too few rows" in (window / "train_sequence.skipped").read_text(encoding="utf-8")
+    for name in ("multitask_model.json", "multitask_training_metrics.json"):
+        (window / name).write_text("{}", encoding="utf-8")
+    assert train.window_missing_trainers(window, trainers) == [] and train._load_walk_forward_window_result("run", 0, trainers) is not None
+
+    def succeeding(command, **kwargs):
+        (window / "sequence_training_metrics.json").write_text(json.dumps({"ran": True}), encoding="utf-8")
+        return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(train.subprocess, "run", succeeding)
+    assert train._run_walk_forward_trainer("train_sequence.py", "run/window_0", *paths, timeout_seconds=5) == {"ran": True}
+    assert not (window / "train_sequence.skipped").exists(), "a success clears the skip record"
+
+
+def test_the_pipeline_reads_the_config_it_is_given(tmp_path):
+    config = tmp_path / "other.json"
+    config.write_text(json.dumps({"phase1": {"marker": 7}}), encoding="utf-8")
+    assert train.load_project_config(config) == {"phase1": {"marker": 7}}
+    assert train.load_project_config()["phase1"] == json.loads(train.CONFIG_PATH.read_text(encoding="utf-8"))["phase1"]

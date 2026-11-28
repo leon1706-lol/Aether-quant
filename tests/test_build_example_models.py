@@ -3,6 +3,7 @@ publish a model whose hash is an installed one's."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import zipfile
@@ -81,3 +82,26 @@ def test_runs_as_a_script(monkeypatch, capsys):
 
     assert run_script("build_example_models", ["--help"], monkeypatch) == 0
     assert "example models" in capsys.readouterr().out
+
+
+def test_the_adopted_recipe_and_an_overlay_reach_the_trainers(tmp_path, monkeypatch):
+    """V6.7.2 (R-EX1): the example sequence model trains with the adopted recipe by default, and `--recipe-overlay` patches either trainer."""
+    builder = load_script("build_example_models")
+    base = json.loads((builder.ROOT / "config.json").read_text(encoding="utf-8"))
+    config = builder.training_config(base)["phase_v2"]["retraining"]
+    assert config["sequence_training"]["early_stop_metric"] == "rank_ic" and config["sequence_training"]["swa"]["mode"] == "around_best"
+    assert config["multitask_training"]["swa"] == {"enabled": False}, "the MLP kept today's recipe"
+    before = copy.deepcopy(base)
+    before["phase1"]["windows"].pop("purge_label_calendar_days", None)
+    for section in ("multitask_training", "sequence_training"):
+        before["phase_v2"]["retraining"][section].update({"learning_rate": 0.0007, "weight_decay": 0.01, "early_stop_metric": "rank_ic_non_overlapping"})
+        before["phase_v2"]["retraining"][section].pop("early_stop_heads", None)
+    assert builder.training_config(base) == builder.training_config(before), "the stack recipe config.json adopted (#437) never reaches the examples"
+    patched = builder.training_config(base, {"multitask_training": {"hidden_layers": [4]}})["phase_v2"]["retraining"]
+    assert patched["multitask_training"]["hidden_layers"] == [4] and patched["sequence_training"]["channels"] == [8, 8]
+    seen = {}
+    monkeypatch.setattr(builder, "build", lambda out, work, overlay=None: seen.setdefault("overlay", overlay) or {"models": {}})
+    overlay = tmp_path / "o.json"
+    overlay.write_text(json.dumps({"sequence_training": {"channels": [4]}}), encoding="utf-8")
+    assert builder.main(["--out", str(tmp_path / "x"), "--recipe-overlay", str(overlay)]) == 0 and seen["overlay"] == {"sequence_training": {"channels": [4]}}
+

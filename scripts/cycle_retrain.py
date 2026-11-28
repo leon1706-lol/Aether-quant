@@ -3,6 +3,8 @@
     python scripts/cycle_retrain.py --host local --procedure k06              # a machine with the RAM; builds its own data if it has none
     python scripts/cycle_retrain.py --host codespace --procedure k06          # drives the training Codespace from here, and stops it however the run ends
     python scripts/cycle_retrain.py --host local --smoke                      # every stage on a tiny synthetic panel: proves the plumbing on any machine
+    python scripts/cycle_retrain.py --host local --procedure stack --config-overlay patch.json   # the stack with a JSON merge patch on config.json
+    python scripts/cycle_retrain.py --verify RUN_ID                           # which walk-forward windows of a stack run lack a trainer's model
 
 A refit of a frozen procedure adds a vintage to its generation. A new procedure is a candidate: it goes through a research round first, and this script only writes its scores for that round.
 """
@@ -174,7 +176,7 @@ def local_actions(name: str, procedure: Mapping, *, run_dir: Path, python: str =
 
 def stack_actions(
     name: str, procedure: Mapping, *, run_dir: Path, run_id: str, python: str = sys.executable, runner: Callable = subprocess.run, score_end: str | None = None,
-    profile: str = "standard", resume_walk_forward: str | None = None,
+    profile: str = "standard", resume_walk_forward: str | None = None, config_path: str | None = None,
 ) -> dict[str, Callable[[], object]]:
     """The model stack's stages (`evaluation.research_cycle.stack_plan`): each a command from the plan, or one of three that run here. The walk-forward's run id is read
     from its own output, so `scores` knows which windows to score."""
@@ -182,7 +184,7 @@ def stack_actions(
 
     from retraining.artifact_pins import snapshot_active, write_artifact_pins
 
-    plan = dict(stack_plan(procedure, run_id=run_id, python=python, score_end=score_end, profile=profile, resume_id=resume_walk_forward))
+    plan = dict(stack_plan(procedure, run_id=run_id, python=python, score_end=score_end, profile=profile, resume_id=resume_walk_forward, config_path=config_path))
     # a walk-forward stopped part way continues its own windows (V6.6.10): the scores stage reads that run
     found: dict[str, str] = {"walk_forward": resume_walk_forward} if resume_walk_forward else {}
 
@@ -368,7 +370,42 @@ def drive_codespace(
             print(f"THE CODESPACE {codespace} DID NOT STOP: gh codespace stop -c {codespace} ({(result.stderr or '')[-200:]})", file=sys.stderr)
 
 
-RESUME_KEYS = ("host", "procedure", "smoke", "memory_profile", "score_end", "min_ram_gb")
+RESUME_KEYS = ("host", "procedure", "smoke", "memory_profile", "score_end", "min_ram_gb", "config_overlay")
+
+
+def write_overlay_config(run_dir: Path, overlay_path: Path, *, base: Path = ROOT / "config.json") -> tuple[Path, dict]:
+    """V6.7.2 (F6): the run's own config, `base` with the JSON merge patch at `overlay_path` applied, written once as
+    `<run_dir>/config.json` (a resumed run reuses it). Returns its path and the patch."""
+    from evaluation.stack_round import merge_patch
+
+    overlay = json.loads(overlay_path.read_text(encoding="utf-8"))
+    if not isinstance(overlay, dict):
+        raise ValueError(f"{overlay_path}: a config overlay is a JSON object (a merge patch on config.json)")
+    destination = run_dir / "config.json"
+    if not destination.exists():
+        run_dir.mkdir(parents=True, exist_ok=True)
+        merged = merge_patch(json.loads(base.read_text(encoding="utf-8")), overlay)
+        destination.write_text(json.dumps(merged, indent=1), encoding="utf-8", newline="\n")
+    return destination, overlay
+
+
+def verify_walk_forward(run_dir: Path, *, versions: Path = ROOT / "ml" / "versions", trainers: Sequence[str] = ("train_multitask", "train_sequence")) -> dict:
+    """V6.7.2 (F4): every window of a stack run's walk-forward with a failed marker or a trainer whose model is missing (and no skip
+    record). {"walk_forward", "windows", "problems": [{"window", "failed", "missing"}]}."""
+    from train import WALK_FORWARD_TRAINER_FAILED_SUFFIX, window_missing_trainers
+
+    marker = run_dir / "walk_forward_run_id"
+    if not marker.exists():
+        raise FileNotFoundError(f"{marker} is missing: the run has no walk-forward yet")
+    walk_forward = marker.read_text(encoding="utf-8").strip()
+    windows = sorted((versions / walk_forward).glob("window_*"), key=lambda path: int(path.name.split("_")[1]))
+    problems = []
+    for window in windows:
+        failed = sorted(path.name for path in window.glob(f"*{WALK_FORWARD_TRAINER_FAILED_SUFFIX}"))
+        missing = window_missing_trainers(window, tuple(trainers))
+        if failed or missing:
+            problems.append({"window": window.name, "failed": failed, "missing": missing})
+    return {"walk_forward": walk_forward, "windows": len(windows), "problems": problems}
 
 
 def write_resume(run_dir: Path, args: argparse.Namespace, *, run_id: str) -> dict:
@@ -413,11 +450,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN_ID",
                         help="continue a stopped run with its own settings (the newest unfinished one, or RUN_ID): finished stages are skipped, the walk-forward continues its windows, the sequence trainer its checkpoint")
     parser.add_argument("--list-runs", action="store_true", help="list every retrain and `aq train` run with a resume record: its finished stages and whether it can be resumed")
+    parser.add_argument("--config-overlay", default=None, metavar="PATH",
+                        help="a stack run: a JSON merge patch on config.json (RFC 7386); the run trains its own merged config (V6.7.2)")
+    parser.add_argument("--verify", default=None, metavar="RUN_ID", help="list the walk-forward windows of a stack run with a failed or missing trainer, and stop (exit 1 if any)")
     parser.add_argument("--on-codespace", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.list_runs:
         print(run_resume.render_runs(run_resume.list_runs(STATE_ROOT, ["retrain_", "train_"], last_step="report")))
         return 0
+    if args.verify:
+        try:
+            report = verify_walk_forward(STATE_ROOT / f"retrain_{args.verify}", versions=ROOT / "ml" / "versions")
+        except FileNotFoundError as exc:
+            print(f"cannot verify: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=1))
+        return 1 if report["problems"] else 0
     if args.resume:
         resumed = resume_args(args, state_root=STATE_ROOT)
         if resumed is None and (args.procedure or args.smoke) and args.run_id:
@@ -432,7 +480,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.host is None and not args.estimate:
         parser.error("name a --host, or --resume a run")
     if args.estimate:
-        print(json.dumps(memory_estimate(ROOT / "ml" / "datasets" / "full_dataset.csv", ROOT / "config.json"), indent=1))
+        estimate_config = ROOT / "config.json"
+        if args.config_overlay:
+            from evaluation.stack_round import merge_patch
+
+            merged = merge_patch(json.loads(estimate_config.read_text(encoding="utf-8")), json.loads(Path(args.config_overlay).read_text(encoding="utf-8")))
+            estimate_config = STATE_ROOT / "estimate_config.json"
+            estimate_config.parent.mkdir(parents=True, exist_ok=True)
+            estimate_config.write_text(json.dumps(merged), encoding="utf-8")
+        print(json.dumps(memory_estimate(ROOT / "ml" / "datasets" / "full_dataset.csv", estimate_config), indent=1))
         return 0
     if not args.smoke and not args.procedure:
         parser.error("name a --procedure, or run --smoke")
@@ -467,9 +523,18 @@ def main(argv: list[str] | None = None) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     if not (run_dir / "resume.json").exists():
         write_resume(run_dir, args, run_id=run_id)
+    walk_forward_marker = run_dir / "walk_forward_run_id"
+    if is_stack and args.resume_walk_forward is None and walk_forward_marker.exists():
+        # the same --run-id again (a stopped queue reruns its command as written) keeps the windows that finished, as --resume does
+        args.resume_walk_forward = walk_forward_marker.read_text(encoding="utf-8").strip() or None
+    config_path = None
+    if is_stack and args.config_overlay:
+        written, overlay = write_overlay_config(run_dir, Path(args.config_overlay), base=ROOT / "config.json")
+        config_path = written.relative_to(ROOT).as_posix() if written.is_relative_to(ROOT) else str(written)
+        procedure = {**procedure, "config_overlay": overlay}  # a changed recipe is a new procedure: its sha differs from the installed one's
     if is_stack:
         actions = stack_actions(name, procedure, run_dir=run_dir, run_id=run_id, score_end=args.score_end, profile=args.memory_profile,
-                                resume_walk_forward=args.resume_walk_forward)
+                                resume_walk_forward=args.resume_walk_forward, config_path=config_path)
     else:
         actions = smoke_actions(run_dir=run_dir) if args.smoke else local_actions(name, procedure, run_dir=run_dir)
     run_stages(stages, actions, state_path=state_path)

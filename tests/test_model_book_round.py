@@ -303,3 +303,31 @@ def test_another_round_runs_every_stage_on_its_own_trials_and_controls(small_rou
     frozen = rnd.check_freeze(out)
     assert frozen["candidate"] == "q01" and frozen["survivor"] is True and frozen["definition"]["table"] == "ml_a2"
 
+
+
+def test_the_legacy_moe_switch_moves_only_ml_a1s_slot_and_its_tables_come_from_the_installed_experts(tmp_path):
+    """V6.7.2 (R-MOE1): `phase_v2.model_book.legacy_moe` is off by default; on, the decision scripts read ml_x1 in ml_a1's slot."""
+    assert not rnd.legacy_moe_enabled({}) and not rnd.legacy_moe_enabled({"phase_v2": {"model_book": {"legacy_moe": None}}})
+    on = {"phase_v2": {"model_book": {"scores_dir": "s", "legacy_moe": {"enabled": True}}}}
+    assert rnd.legacy_moe_enabled(on)
+    assert rnd.installed_long_sources(tmp_path, {}) == {name: tmp_path / "ml" / "evaluation" / "v669" / "scores" / f"long_{name[-2:]}.csv" for name in rnd.INSTALLED_TABLES}
+    assert rnd.installed_long_sources(tmp_path, on) == {"ml_a1": tmp_path / "s" / "long_x1.csv", "ml_a2": tmp_path / "s" / "long_a2.csv", "ml_a3": tmp_path / "s" / "long_a3.csv"}
+    assert rnd.expert_inputs(tmp_path) == (dict.fromkeys(("bullish", "bearish", "sideways", "volatility")), {}, [])
+    ml = tmp_path / "ml"
+    (ml / "expert_models" / "bullish").mkdir(parents=True)
+    export = {"model": {"model_input_features": ["f1"]}, "export": {"architecture": [{"type": "linear", "weight_key": "w", "bias_key": "b"}, {"type": "sigmoid"}],
+                                                                    "state_dict": {"w": [[1.0]], "b": [0.0]}}}
+    (ml / "expert_models" / "bullish" / "model_weights.json").write_text(json.dumps(export), encoding="utf-8")
+    metrics = {"experts": {"bullish": {"quality_gate": {"quality_status": "stable", "gating_eligible": True}, "backtest": {"balanced_accuracy": 0.6, "mcc": 0.1}}}}
+    (ml / "expert_training_metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+    (ml / "feature_schema.json").write_text(json.dumps({"feature_names": ["f1"]}), encoding="utf-8")
+    exports, read_metrics, names = rnd.expert_inputs(tmp_path)
+    assert exports["bullish"] == export and exports["bearish"] is None and read_metrics == metrics and names == ["f1"]
+    assert rnd.moe_dataset_columns(tmp_path)[:2] == ["f1", "regime_trend_bullish"] and len(rnd.moe_dataset_columns(tmp_path)) == 10
+    dataset = pd.DataFrame({"date": ["2023-07-03"] * 3, "ticker": ["A", "B", "X"], "f1": [0.5, -0.5, 2.0], "regime_trend_bullish": [1.0, 1.0, 1.0]})
+    inst_a1 = pd.DataFrame({"date": ["2023-07-03"] * 2, "ticker": ["A", "B"], "score": [0.2, 0.9]})
+    config = {"phase1": {"universe": {"assets": [{"ticker": "A"}, {"ticker": "B"}]}}, "phase_v2": {"gating_network": {"disabled_experts": ["volatility"]}}}
+    tables = rnd.installed_moe_tables(tmp_path, config, dataset, inst_a1, start="2023-07-01", end="2023-07-31")
+    moe = tables["inst_m1"].set_index("ticker")["score"]
+    assert set(moe.index) == {"A", "B"} and moe["A"] == pytest.approx(1 / (1 + np.exp(-0.5))) and moe["A"] > moe["B"], "one expert: its own probability"
+    assert tables["inst_x1"]["score"].tolist() == [0.75, 0.75], "A ranks first on the experts, B on ml_a1"

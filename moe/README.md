@@ -2,6 +2,8 @@
 
 The Mixture-of-Experts layer. `gating.py::build_gating_decision()` blends the four experts and the baseline into one probability. It feeds the legacy signal's `final_probability_up`; the book ranks on the rank heads, and the shipped sleeve skips this path.
 
+**What reaches a trade (V6.7.2, R-DIAG1).** Under the shipped config (`target_weights.enabled`, source `file`) `main.py` trades the weights file and returns before the member book and the legacy signal, so neither these experts nor the learned gate move a position; `aq stack diagnose` says so for any config (`evaluation/stack_diagnostics.legacy_moe_reachability`). The mixture that does reach the book's scores is the learned rank-head mixture inside the networks (`lab/moe_heads.py`, the `moe` key of a trainer section), tested as R-STACK1 trials S13, S14, M06 and M07.
+
 **The default blend**
 
 - Scores each expert on quality status, regime alignment and validation and backtest performance.
