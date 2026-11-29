@@ -25,7 +25,7 @@ ALLOWED_NATIVE = {
 }
 ALLOWED_EXTRA = {"Lean.ofReduceBool": "native_decide, in the two theorems of ALLOWED_NATIVE only"}
 NATIVE_AXIOM = re.compile(r".*\._native\.native_decide\.ax_\d+_\d+$")
-NAMESPACE = re.compile(r"^namespace\s+(\S+)", re.M)
+SCOPE = re.compile(r"^(?:noncomputable[ \t]+)?(namespace|section|mutual|end)\b[ \t]*([^\s-]*)", re.M)
 THEOREM = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:protected\s+)?(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)", re.M)
 
 
@@ -36,11 +36,20 @@ def theorems(root: Path = FORMAL) -> list[str]:
         text = path.read_text(encoding="utf-8")
         if path.name in ("GenCases.lean", "Axioms.lean"):
             continue
-        namespaces = NAMESPACE.findall(text)
-        prefix = namespaces[0] if namespaces else ""
         for match in THEOREM.finditer(text):  # THEOREM is anchored at a line start, so a `private theorem` never matches
+            prefix = namespace_at(text, match.start())
             names.append(f"{prefix}.{match.group(1)}" if prefix else match.group(1))
     return names
+
+
+def namespace_at(text: str, position: int) -> str:
+    """The namespace in effect at `position` of a Lean file: each `namespace X` opens X inside the current one, a `section` opens
+    nothing and neither does a `mutual` block, and `end` closes the innermost (#440: a file's second namespace had been read as its first)."""
+    stack: list[tuple[str, str]] = []
+    for match in SCOPE.finditer(text, 0, position):
+        kind, name = match.groups()
+        stack = stack[:-1] if kind == "end" else [*stack, (kind, name)]
+    return ".".join(name for kind, name in stack if kind == "namespace" and name)
 
 
 def parse_axioms(output: str) -> dict[str, set[str]]:

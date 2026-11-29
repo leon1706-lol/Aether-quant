@@ -3217,18 +3217,15 @@ def _run_lean_report(args: argparse.Namespace, config: dict, run_dir: Path, *, p
 
 def _phase_deflation_inputs() -> dict | None:
     """N and the trial variance from the ledgers, once V6.6.0's selection has candidates. Before then the registry's cross-window
-    spread stands, as `alpha_proof.period_report` documents."""
-    from evaluation.trial_ledger import deflation_inputs, read_ledger
+    spread stands, as `alpha_proof.period_report` documents. N is the project's own (`project_deflation_inputs`, every ledger of
+    `trial_ledger.PROJECT_LEDGERS`): a hand-kept list here had missed V6.7.2's (#439)."""
+    from evaluation.trial_ledger import project_deflation_inputs, read_ledger
 
     evaluation = ML_DIR / "evaluation"
-    registry_path = evaluation / "trial_registry.json"
     current = read_ledger(evaluation / "v660" / "trial_ledger.jsonl")
-    if not registry_path.exists() or not any(entry["role"] == "candidate" for entry in current):
+    if not (evaluation / "trial_registry.json").exists() or not any(entry["role"] == "candidate" for entry in current):
         return None
-    registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    earlier = [*read_ledger(evaluation / "v650" / "trial_ledger.jsonl"), *read_ledger(evaluation / "v669" / "trial_ledger.jsonl"),
-               *read_ledger(evaluation / "v6610" / "trial_ledger.jsonl"), *read_ledger(evaluation / "v6610" / "book2" / "trial_ledger.jsonl")]
-    return deflation_inputs([*earlier, *current], registry, "v660_selection")
+    return project_deflation_inputs(evaluation, window="v660_selection")
 
 
 def _forward_ledger_rows(args: argparse.Namespace) -> list[dict]:

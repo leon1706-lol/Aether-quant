@@ -42,9 +42,11 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_GATE, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
 
 
 def run_capture(command: Sequence[str], *, cwd: Path | None = None, env: Mapping[str, str] | None = None, timeout: float | None = 120) -> tuple[int, str]:
-    """(exit code, stdout+stderr) of `command`; a missing program or a timeout is exit 127 / 124 with the reason as text."""
+    """(exit code, stdout+stderr) of `command`; a missing program or a timeout is exit 127 / 124 with the reason as text. A byte the
+    locale cannot decode (gh's UTF-8 logs on a cp1252 Windows console, #442) becomes U+FFFD instead of killing the reader thread."""
     try:
-        result = RUN(list(command), cwd=str(cwd or ROOT_DIR), env=dict(env) if env is not None else None, capture_output=True, text=True, check=False, timeout=timeout)
+        result = RUN(list(command), cwd=str(cwd or ROOT_DIR), env=dict(env) if env is not None else None, capture_output=True, text=True, errors="replace",
+                     check=False, timeout=timeout)
     except FileNotFoundError:
         return 127, f"{command[0]}: not found"
     except subprocess.TimeoutExpired:
@@ -114,6 +116,23 @@ def color(text: str, code: str) -> str:
 
 def _epilog(*examples: str) -> str:
     return "Examples:\n" + "\n".join(f"  {example}" for example in examples)
+
+
+def _command_tail_parser(base: type[argparse.ArgumentParser]) -> type[argparse.ArgumentParser]:
+    """A parser class (a `base`) that keeps everything after the first `--` whole as `run_command` (#441): Python 3.11's argparse
+    binds an empty `nargs="*"` positional together with the one before it, then rejects the words after `--`; 3.12 and later do not."""
+
+    class CommandTailParser(base):
+        def parse_known_args(self, args=None, namespace=None):
+            args = list(sys.argv[1:] if args is None else args)
+            if "--" not in args:
+                return super().parse_known_args(args, namespace)
+            cut = args.index("--")
+            parsed, extras = super().parse_known_args(args[:cut], namespace)
+            parsed.run_command = args[cut + 1:]
+            return parsed, extras
+
+    return CommandTailParser
 
 
 def _parser(subparsers, name: str, help_text: str, *examples: str) -> argparse.ArgumentParser:
@@ -238,11 +257,25 @@ def cmd_check(args: argparse.Namespace) -> int:
     if (missing := needs_checkout()) is not None:
         return missing
     env = {**os.environ, **({"AQ_SKIP_COVERAGE_HOOK": "1"} if args.no_coverage else {})}
-    sh = shutil.which("sh") or shutil.which("bash")
+    sh = _hook_shell()
     if sh is None:
         print("aq check: no sh found (Git for Windows ships one)", file=sys.stderr)
         return EXIT_FAIL
-    return run_live([sh, str(ROOT_DIR / ".githooks" / "pre-commit")], env=env)
+    return run_live([sh, (ROOT_DIR / ".githooks" / "pre-commit").as_posix()], env=env)
+
+
+def _hook_shell() -> str | None:
+    """The sh a hook runs in: Git for Windows' own (`bin/sh.exe` above `git.exe`), else `sh` or `bash` on PATH, never Windows'
+    System32 `bash.exe`: that one starts WSL's Linux bash, which cannot read a Windows path, so `aq check` ran nothing (#443)."""
+    git = shutil.which("git")
+    for folder in Path(git).parents if git else ():
+        if (folder / "bin" / "sh.exe").is_file():
+            return str(folder / "bin" / "sh.exe")
+    for name in ("sh", "bash"):
+        found = shutil.which(name)
+        if found and "system32" not in found.lower():
+            return found
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1895,7 +1928,7 @@ def register(subparsers) -> None:
     queue = _parser(subparsers, "queue", "Long runs one after another until the list is done: add commands, run them detached, see where they are",
                     "aq queue add screen -- aq train --walk-forward --memory-profile low", "aq queue run screen --detach", "aq queue status screen",
                     "aq train --candidate --version-id v1 --queue night")
-    queue_sub = queue.add_subparsers(dest="queue_command", required=True, parser_class=type(queue))
+    queue_sub = queue.add_subparsers(dest="queue_command", required=True, parser_class=_command_tail_parser(type(queue)))
     queue_add = _parser(queue_sub, "add", "Append commands to a queue (after --, or one per line of a file with --from)",
                         "aq queue add night -- aq cycle retrain --host local --procedure stack --memory-profile low", "aq queue add night --from runs.txt")
     queue_add.add_argument("name", help="The queue (a folder under ml/queue/)")

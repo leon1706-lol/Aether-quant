@@ -60,7 +60,7 @@ The paper period is the out-of-sample test no backtest can give. Success is **no
 
 - **Freeze first:** the `config.json` sha256, the model manifest, `phase_v2.diagnostics.book_history.paper_enabled: true`, no live capital.
 - **Minimum:** 6 rebalances and 120 trading days, after `aq paper-readiness` passes.
-- **Check:** `aq evaluate --paper-check --backtest-dir <paper run> --reference-dir backtests/<pinned run>`, the pinned run being <!--fact:lean.pin_run-->2026-11-26_13-33-01<!--/fact-->. It compares veto rate, lock share, gross exposure, fills per rebalance, slippage, fee bps, P&L per day, hit ratio and turnover.
+- **Check:** `aq evaluate --paper-check --backtest-dir <paper run> --reference-dir backtests/<pinned run>`, the pinned run being <!--fact:lean.pin_run-->2026-11-28_21-15-09<!--/fact-->. It compares veto rate, lock share, gross exposure, fills per rebalance, slippage, fee bps, P&L per day, hit ratio and turnover.
 - **Bands:** the 5-95% range of every 6-rebalance window of the reference run (`ml/evaluation/v650/paper_bands.json`). A target-weights run counts fill days as rebalances and has no veto or lock metrics.
 - **Daily:** a live run also runs `python scripts/daily_target_weights.py --candidate ml/target_weights_candidate.json --out ml/target_weights.csv` before each open, with `weights_sha256` empty.
 - **Verdict:** every metric inside its band. A metric outside is a finding to explain, written up before any capital decision.

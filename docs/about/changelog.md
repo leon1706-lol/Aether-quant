@@ -18,7 +18,7 @@ The latest phases, generated from that file by `aq docs sync`:
 - **Retrain a changed recipe.** `aq cycle retrain --config-overlay patch.json` trains the whole stack on a JSON merge patch of `config.json`, and `--verify RUN_ID` lists any walk-forward window that lacks a model.
 - **An honest answer.** 25 pre-registered trials of training, losses, optimizers, depth and mixtures of experts improved nothing beyond seed noise; the write-up says where the stack loses information.
 - **New models, by the owner's choice.** The stack was retrained on the two best-scoring recipes and installed without passing the rules: it early-stops on 368 dates instead of 19 and ranks bonds, crypto and forex better, while the book's Lean Sharpe stayed level (0.563 against 0.571).
-- **The old mixture of experts, tested once.** Its four regime experts and their gate were scored the way the live code runs them and combined with the book's score; the combination ranked worse in every asset class, so it is not used. A switch to use it exists and is off.
+- **The old mixture of experts, back in the book by the owner's choice.** Its four regime experts and their gate, scored the way the live code runs them, now share the model book's ranking. Their pre-registered test failed (they rank worse in every asset class); the owner wired them in anyway after a clean backtest (Sharpe 0.653 against 0.563). Labelled not verified.
 
 **6.7.1: a model lab, and an `aq` worth its rubric.**
 

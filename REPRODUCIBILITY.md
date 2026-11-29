@@ -22,11 +22,11 @@ From a finished Lean run folder alone, with no model or dataset:
 aq evaluate --lean-report --backtest-dir backtests/<pinned run>
 ```
 
-The pinned run is <!--fact:lean.pin_run-->2026-11-26_13-33-01<!--/fact-->.
+The pinned run is <!--fact:lean.pin_run-->2026-11-28_21-15-09<!--/fact-->.
 
 - **Frozen config:** `ml/evaluation/run_configs/<pinned run>.json`.
 - **Weights:** `ml/target_weights.csv`, pinned by `phase_v2.target_weights.weights_sha256`.
-- **Long-window row:** `aq evaluate --alpha-proof --backtest-dir backtests/2026-11-26_14-07-07`, named as `long_run` in `ml/evaluation/readme_lean_run.json`.
+- **Long-window row:** `aq evaluate --alpha-proof --backtest-dir backtests/2026-11-28_21-31-04`, named as `long_run` in `ml/evaluation/readme_lean_run.json`.
 
 To rerun the Lean engine itself, use `aq backtest` on a machine with Docker, or see [`development/infrastructure.md`](development/infrastructure.md) ("Lean on a DinD Codespace").
 

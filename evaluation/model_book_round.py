@@ -375,12 +375,14 @@ def expert_inputs(root: Path) -> tuple[dict[str, Any], dict[str, Any], list[str]
 
 def installed_moe_tables(root: Path, config: Mapping[str, Any], dataset: pd.DataFrame, inst_a1: pd.DataFrame, *, start: str, end: str) -> dict[str, pd.DataFrame]:
     """R-MOE1's two tables on [start, end] from the installed experts: `inst_m1` (the gate's blend) and `inst_x1` (it combined with
-    `inst_a1`). `dataset` holds the live inputs and the regime one-hots."""
+    `inst_a1`). `dataset` holds the live inputs and the regime one-hots. `inst_a1` is ranked at its stored precision (six decimals, as the
+    score files hold it), so a fresh table and one read back from its file give the same ranks; ties at that precision decide them."""
     exports, metrics, names = expert_inputs(root)
     gating = (config.get("phase_v2") or {}).get("gating_network") or config.get("gating_network") or {}
     moe = research.legacy_moe_table(dataset, exports, metrics, start=start, end=end, feature_names=names, universe=research.universe_tickers(config),
                                     excluded=tuple(gating.get("disabled_experts") or ()))
-    return {"inst_m1": moe, "inst_x1": research.combined_table(inst_a1, moe)}
+    stored = inst_a1.assign(score=[float(f"{value:.6f}") for value in inst_a1["score"]])
+    return {"inst_m1": moe, "inst_x1": research.combined_table(stored, moe)}
 
 
 def moe_dataset_columns(root: Path) -> list[str]:

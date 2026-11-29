@@ -595,3 +595,76 @@ def test_the_moe_verdict_without_and_with_its_lean_run(driver, monkeypatch, tmp_
     assert driver.main(["moe-verdict", "--lean-dir", str(tmp_path / "cand"), "--completed", "--log-clean"]) == 0
     verdict = json.loads((driver.MOE1_OUT / "verdict.json").read_text(encoding="utf-8"))
     assert verdict["lean"]["sharpe"] == 0.58 and verdict["sharpe_floor"] == pytest.approx(driver.sr.MOE1["pin_sharpe"] - verdict["band"]["band"])
+
+
+def test_the_override_gives_the_moe_book_its_lean_configs_for_both_windows(driver, monkeypatch, tmp_path):
+    driver.main(["moe-rules"])
+    _seen, instrument = _moe_book_world(driver, monkeypatch, tmp_path)
+    driver.MOE1_OUT.mkdir(parents=True)
+    for name in ("rules.json", "rules.sha256"):
+        (driver.MOE1_OUT / name).write_bytes((driver.OUT / "moe1" / name).read_bytes())
+    (driver.MOE1_OUT / "ic.json").write_text(json.dumps({"test": {"passed": False}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="only an installed book"):
+        driver.main(["moe-book", "--long"])
+    (driver.MOE1_OUT / "owner_override.json").write_text(json.dumps({"install": "ml_x1"}), encoding="utf-8")
+    assert driver.main(["moe-book"]) == 0 and (instrument.RUN_CONFIGS / "v672_moe1.json").exists()
+    assert driver.main(["moe-book", "--long"]) == 0 and (instrument.RUN_CONFIGS / "v672_moe1_l.json").exists()
+    assert json.loads((driver.MOE1_OUT / "book_long.json").read_text(encoding="utf-8"))["owner_override"] is True
+    assert len(driver.LEDGER.read_text(encoding="utf-8").splitlines()) == 1, "the long run is no trial"
+
+
+CONFIG_TEXT = '{\r\n "phase_v2": {\r\n  "target_weights": {\r\n   "weights_sha256": "' + "a" * 64 + '"\r\n  },\r\n  "model_book": {\r\n   "legacy_moe": {\r\n    "enabled": false\r\n   }\r\n  }\r\n }\r\n}\r\n'
+
+
+def test_the_moe_config_edit_changes_the_hash_and_the_switch_only(driver):
+    changed = driver.moe_config_text(CONFIG_TEXT, weights_sha256="b" * 64, enabled=True)
+    assert changed == CONFIG_TEXT.replace("a" * 64, "b" * 64).replace('"enabled": false', '"enabled": true') and "\r\n" in changed
+    assert driver.moe_config_text(changed, weights_sha256="a" * 64, enabled=False) == CONFIG_TEXT
+    with pytest.raises(SystemExit, match="no target_weights"):
+        driver.moe_config_text("{}", weights_sha256="b" * 64, enabled=True)
+
+
+def test_the_moe_install_needs_the_override_and_a_clean_run_within_the_band_and_restores(driver, monkeypatch, tmp_path):
+    driver.main(["moe-rules"])
+    root = tmp_path / "root"
+    (root / "ml").mkdir(parents=True)
+    monkeypatch.setattr(driver, "ROOT", root)
+    (root / "config.json").write_bytes(CONFIG_TEXT.encode("utf-8"))
+    (root / "ml" / "target_weights.csv").write_text("date,ticker,weight\nold\n", encoding="utf-8")
+    (root / "ml" / "target_weights_candidate.json").write_text(json.dumps({"kind": "blend", "pinned_run": "2026-11-26_13-33-01"}), encoding="utf-8")
+    weights = driver.MOE1_OUT / "bt" / "weights" / "blend.csv"
+    weights.parent.mkdir(parents=True)
+    weights.write_text("date,ticker,weight\nnew\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no moe1/owner_override.json"):
+        driver.main(["moe-install", "--lean-dir", "backtests/run1"])
+    (driver.MOE1_OUT / "owner_override.json").write_text(json.dumps({"install": "ml_x1"}), encoding="utf-8")
+    (driver.MOE1_OUT / "verdict.json").write_text(json.dumps({"failed": ["a"], "lean": {"run": "other", "completed": True, "log_clean": True}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="clean engine log"):
+        driver.main(["moe-install", "--lean-dir", "backtests/run1"])
+    (driver.MOE1_OUT / "verdict.json").write_text(json.dumps({"failed": ["a", "c"], "lean": {"run": "run1", "completed": True, "log_clean": True}}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="ask the owner again"):
+        driver.main(["moe-install", "--lean-dir", "backtests/run1"])
+    (driver.MOE1_OUT / "verdict.json").write_text(json.dumps({"failed": ["a"], "lean": {"run": "run1", "completed": True, "log_clean": True}}), encoding="utf-8")
+    assert driver.main(["moe-install", "--lean-dir", "backtests/run1"]) == 0
+    import hashlib
+
+    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    assert config["phase_v2"]["model_book"]["legacy_moe"]["enabled"] is True
+    assert config["phase_v2"]["target_weights"]["weights_sha256"] == hashlib.sha256(weights.read_bytes()).hexdigest()
+    assert (root / "ml" / "target_weights.csv").read_text(encoding="utf-8").endswith("new\n")
+    assert json.loads((root / "ml" / "target_weights_candidate.json").read_text(encoding="utf-8"))["pinned_run"] == "run1"
+    lifecycle = [json.loads(line) for line in (root / "ml" / "generations" / "lifecycle.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert lifecycle[-1]["payload"]["event"] == "book_signal_changed" and lifecycle[-1]["payload"]["verified"] is False
+    with pytest.raises(SystemExit, match="already installed"):
+        driver.main(["moe-install", "--lean-dir", "backtests/run1"])
+    assert driver.main(["moe-restore"]) == 0
+    assert (root / "config.json").read_bytes() == CONFIG_TEXT.encode("utf-8") and (root / "ml" / "target_weights.csv").read_text(encoding="utf-8").endswith("old\n")
+    assert not (root / "ml" / "backups" / "pre_moe1").exists()
+    with pytest.raises(SystemExit, match="nothing to restore"):
+        driver.main(["moe-restore"])
+
+
+def test_the_driver_runs_as_a_script(monkeypatch, capsys):
+    from script_loader import run_script
+
+    assert run_script("v672_research", ["--help"], monkeypatch) == 0 and "moe-install" in capsys.readouterr().out

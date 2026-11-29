@@ -76,6 +76,37 @@ def test_theorems_skip_private_ones_and_the_generated_files(tmp_path):
     assert names == ["Book.cap_holds", "loose"]
 
 
+def test_each_theorem_takes_the_namespace_in_effect_where_it_stands(tmp_path):
+    """#440: StackRules' second namespace (`AetherFormal.StackRules.Exact`) was read as its first, so Lean was asked for names that do not exist."""
+    spec = tmp_path / "AetherFormal"
+    spec.mkdir()
+    lean = """namespace A.B
+theorem first : True := trivial
+mutual
+def f : Nat -> Nat := fun n => n
+end
+section Inner
+theorem in_section : True := trivial
+end Inner
+noncomputable section
+theorem in_noncomputable : True := trivial
+end
+namespace C
+theorem nested : True := trivial
+end C
+end A.B
+namespace A.B.Exact
+theorem second : True := trivial
+end A.B.Exact
+theorem top : True := trivial
+"""
+    (spec / "Two.lean").write_text(lean, encoding="utf-8")
+    assert ax.theorems(tmp_path) == ["A.B.first", "A.B.in_section", "A.B.in_noncomputable", "A.B.C.nested", "A.B.Exact.second", "top"]
+    assert ax.namespace_at("end\ntheorem x : True := trivial\n", 4) == "", "an end with nothing open closes nothing"
+    names = ax.theorems()
+    assert "AetherFormal.StackRules.Exact.pctRank_singleton" in names and "AetherFormal.JsonSafety.sanitizeObj_keys" in names
+
+
 def test_the_check_runs_as_a_script(monkeypatch, capsys):
     from script_loader import run_script
 

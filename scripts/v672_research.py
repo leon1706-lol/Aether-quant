@@ -839,9 +839,93 @@ def cmd_moe_book(args) -> int:
         raise SystemExit("run moe-ic first: the trial's IC test comes before its book")
     trial = {"ledger": Path(args.ledger) if args.ledger else LEDGER, "trial_id": sr.MOE1["trial_id"], "track": "R-MOE1", "detail": {"table": sr.MOE1["table"]}}
     passed = bool(ic.get("test", {}).get("passed"))
-    result = book_trial(MOE1_OUT / "scores" / "long_x1.csv", folder=MOE1_OUT / "bt", long=False, trial=trial, run_config="v672_moe1.json" if passed else None)
-    rnd.write_json(MOE1_OUT / "book.json", {**result, "ic_passed": passed})
-    print(json.dumps({**result, "ic_passed": passed}, indent=1, default=str))
+    override = moe_override() is not None
+    if args.long and not override:
+        raise SystemExit("the long window is the README pin's companion: only an installed book (an owner override here) gets one")
+    lean = passed or override
+    run_config = ("v672_moe1_l.json" if args.long else "v672_moe1.json") if lean else None
+    result = book_trial(MOE1_OUT / "scores" / "long_x1.csv", folder=MOE1_OUT / "bt", long=args.long, trial=trial, run_config=run_config)
+    rnd.write_json(MOE1_OUT / ("book_long.json" if args.long else "book.json"), {**result, "ic_passed": passed, "owner_override": override})
+    print(json.dumps({**result, "ic_passed": passed, "owner_override": override}, indent=1, default=str))
+    return 0
+
+
+def moe_override() -> dict[str, Any] | None:
+    """The owner's recorded decision to wire the legacy mixture of experts in although R-MOE1 failed (moe1/owner_override.json), or None."""
+    return rnd.read_json(MOE1_OUT / "owner_override.json")
+
+
+def moe_config_text(text: str, *, weights_sha256: str, enabled: bool) -> str:
+    """`config.json` with only the weight file's hash and `phase_v2.model_book.legacy_moe.enabled` changed (its line endings kept)."""
+    import re
+
+    changed, hashes = re.subn(r'("weights_sha256": ")[0-9a-f]{64}(")', rf"\g<1>{weights_sha256}\g<2>", text, count=1)
+    changed, switches = re.subn(r'("legacy_moe": \{\s*"enabled": )(?:true|false)', rf"\g<1>{'true' if enabled else 'false'}", changed, count=1)
+    if hashes != 1 or switches != 1:
+        raise SystemExit("config.json has no target_weights.weights_sha256 or no phase_v2.model_book.legacy_moe block to change")
+    return changed
+
+
+MOE1_BACKUP_FILES = ("config.json", "ml/target_weights.csv", "ml/target_weights_candidate.json")
+
+
+def cmd_moe_install(args) -> int:
+    """The owner's override (moe1/owner_override.json): the MoE book's weight file in place, its hash and the switch in config.json, the
+    candidate's pinned run, a lifecycle row. Needs its Lean run recorded complete and clean (moe1/verdict.json); backs up first."""
+    import hashlib
+    import shutil
+
+    from evaluation.generation_registry import append_lifecycle
+
+    rnd.check_rules(MOE1_OUT)
+    decision = moe_override()
+    if decision is None:
+        raise SystemExit("no moe1/owner_override.json: R-MOE1 failed, so only the owner's recorded decision installs it")
+    verdict = rnd.read_json(MOE1_OUT / "verdict.json") or {}
+    lean = verdict.get("lean") or {}
+    run = Path(args.lean_dir).name
+    if lean.get("run") != run or not (lean.get("completed") and lean.get("log_clean")):
+        raise SystemExit("the Lean run did not complete with a clean engine log (moe1/verdict.json): nothing is installed")
+    failed = sorted(set(verdict.get("failed") or []) - {"a"})
+    if failed:
+        raise SystemExit(f"the override waives only the IC test; the Lean run also failed {failed} (band or drawdown): ask the owner again")
+    backup = ROOT / "ml" / "backups" / "pre_moe1"
+    if backup.exists():
+        raise SystemExit(f"{backup} exists: the book is already installed (moe-restore undoes it)")
+    for name in MOE1_BACKUP_FILES:
+        (backup / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, backup / name)
+    weights = MOE1_OUT / "bt" / "weights" / "blend.csv"
+    sha = hashlib.sha256(weights.read_bytes()).hexdigest()
+    config = ROOT / "config.json"
+    config.write_bytes(moe_config_text(config.read_bytes().decode("utf-8"), weights_sha256=sha, enabled=True).encode("utf-8"))
+    shutil.copyfile(weights, ROOT / "ml" / "target_weights.csv")
+    candidate_path = ROOT / "ml" / "target_weights_candidate.json"
+    candidate_path.write_text(json.dumps({**json.loads(candidate_path.read_text(encoding="utf-8")), "pinned_run": run}, indent=1) + "\n", encoding="utf-8", newline="\n")
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    append_lifecycle(ROOT / "ml" / "generations" / "lifecycle.jsonl", event="book_signal_changed", created_at=now, payload={
+        "generation": "g0006", "signal": sr.MOE1["table"], "slot": sr.MOE1["slot"], "owner_override": decision.get("install"), "lean_run": run,
+        "weights_sha256": sha, "verified": False})
+    print(json.dumps({"weights_sha256": sha, "pinned_run": run, "legacy_moe": True, "backup": str(backup), "verified": False}))
+    return 0
+
+
+def cmd_moe_restore(args) -> int:
+    """Undo moe-install: config.json, the weight file and the candidate back from ml/backups/pre_moe1/, and a lifecycle row."""
+    import shutil
+
+    from evaluation.generation_registry import append_lifecycle
+
+    backup = ROOT / "ml" / "backups" / "pre_moe1"
+    if not backup.exists():
+        raise SystemExit("no ml/backups/pre_moe1/: nothing to restore")
+    for name in MOE1_BACKUP_FILES:
+        shutil.copy2(backup / name, ROOT / name)
+    shutil.rmtree(backup)
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    append_lifecycle(ROOT / "ml" / "generations" / "lifecycle.jsonl", event="book_signal_restored", created_at=now,
+                     payload={"generation": "g0006", "signal": sr.MOE1["slot"], "verified": False})
+    print(json.dumps({"restored": list(MOE1_BACKUP_FILES)}))
     return 0
 
 
@@ -998,6 +1082,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("moe-ic")
     moe_book = commands.add_parser("moe-book")
     moe_book.add_argument("--ledger", default=None, help=argparse.SUPPRESS)
+    moe_book.add_argument("--long", action="store_true", help="the same book over the long window, for the README pin's long run (an installed book only)")
+    moe_install = commands.add_parser("moe-install")
+    moe_install.add_argument("--lean-dir", required=True, help="the MoE book's Lean run folder, backtests/<run>")
+    commands.add_parser("moe-restore")
     moe_verdict = commands.add_parser("moe-verdict")
     moe_verdict.add_argument("--lean-dir", default=None, help="the Lean run folder, backtests/<run> (needed once (a) passed)")
     moe_verdict.add_argument("--completed", action="store_true", help="the engine log shows the run completed")
@@ -1010,7 +1098,8 @@ def main(argv: list[str] | None = None) -> int:
                "confirm-gate": cmd_confirm_gate, "ensemble": cmd_ensemble, "winner": cmd_winner, "diagnose": cmd_diagnose,
                "overlay": cmd_overlay, "wf-scores": cmd_wf_scores, "install4-ic": cmd_install4_ic, "bt-s1": cmd_bt_s1, "install4": cmd_install4,
                "example-models": cmd_example_models, "experts": cmd_experts, "moe-scores": cmd_moe_scores,
-               "moe-ic": cmd_moe_ic, "moe-book": cmd_moe_book, "moe-verdict": cmd_moe_verdict}[args.command]
+               "moe-ic": cmd_moe_ic, "moe-book": cmd_moe_book, "moe-verdict": cmd_moe_verdict,
+               "moe-install": cmd_moe_install, "moe-restore": cmd_moe_restore}[args.command]
     return handler(args)
 
 

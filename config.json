@@ -1646,7 +1646,7 @@
             "scores_dir": "ml/evaluation/v672/scores",
             "selection_scores_dir": "ml/cycle/retrain_v672_g0008/scores",
             "legacy_moe": {
-                "enabled": false
+                "enabled": true
             },
             "candidate_path": "ml/target_weights_candidate.json",
             "artifact_pins_path": "ml/artifact_pins.json"
@@ -1660,7 +1660,7 @@
         "target_weights": {
             "enabled": true,
             "weights_path": "ml/target_weights.csv",
-            "weights_sha256": "443e0afd57bbfd1dc861c588d7f860b4bca118538001213b189fbed7ffb0dee7",
+            "weights_sha256": "3f9685c64890d73c9b100a29d683568473acb99077fca8ad2233145ca2cd5eee",
             "uses_model": true,
             "source": "file",
             "min_weight_change": 0.002,

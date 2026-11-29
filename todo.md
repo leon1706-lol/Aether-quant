@@ -6,17 +6,19 @@ The owner's live brief for what to do next; rewritten as objectives change (hist
 -----
 # Current objective: none set (ask the owner)
 
+**2026-11-29: verified, waiting for the owner's commit V6.7.2.2.** Re-verification of the override: full coverage at 100% (58,281 statements), mkdocs strict, the clean checkout 7,878 passed (run with `HYPOTHESIS_PROFILE=light`: twice in a row a too_slow stall hit it on this PC, #420). CI of V6.7.2.1 (a7289b5, pushed) was red; fixed here (#440 the axiom check, #441 `aq queue add` on Python 3.11, #442 `aq ci logs`), and the real axiom check passes on this PC (337 theorems, 0 problems). `aq check` had run nothing from PowerShell (#443); fixed, it now passes every gate (1,075 tests, changed modules at 100%).
+
 V6.7.2 is complete and waits for the owner's commit. The open questions are under "Owner steps still open".
 
 -----
 # Previous objective: V6.7.2 — the model stack, diagnosed, repaired, rebuilt and retrained
 
-**State (2026-11-28): COMPLETE, uncommitted (the owner commits, messages `V6.7.2.N`).** Plan: `C:\Users\Blackhead\.claude\plans\now-for-the-next-snazzy-trinket-of-8bed2185-84af-4c9b-a61c-1140fa81d313.md`. Entries #423-#438 in `development/Problems.md`; the Changelog's "Phase V6.7.2"; evidence in `ml/evaluation/v672/` (gitignored), vault records from `v672-rules` to `v672-moe1-final` (0a14c0be).
+**State (2026-11-28): COMPLETE, uncommitted (the owner commits, messages `V6.7.2.N`).** Plan: `C:\Users\Blackhead\.claude\plans\now-for-the-next-snazzy-trinket-of-8bed2185-84af-4c9b-a61c-1140fa81d313.md`. Entries #423-#443 in `development/Problems.md`; the Changelog's "Phase V6.7.2"; evidence in `ml/evaluation/v672/` (gitignored), vault records from `v672-rules` to `v672-moe1-final` (0a14c0be).
 - **R-DIAG1 (#428):** the regime experts and the gate reach no traded position (the shipped config trades a weights file); every model early-stopped on 19 dates with a train-validation gap of 0.33-0.39.
 - **Fixes (#423-#427, #433, #434):** daily early stopping on the traded heads, SWA around the best epoch, the walk-forward artifact check (`aq cycle retrain --verify`), `--config-overlay`, the lab's production pass-through; RAdam, Lookahead, SAM, residual trunks and mixture-of-experts rank heads, all default off; `aq stack diagnose`; `aq queue` (#429).
 - **R-STACK1 (#430):** 0 of 23 survive (PBO 0.75); confirm found no winner. R-EX1 (#431): the example sequence model adopts the fixed recipe (0.141 against 0.126), published by the next tag.
 - **Owner override (#432):** S04 + M02 retrained as g0008 and installed, "not verified". BT-S1 `2026-11-26_13-33-01` Sharpe 0.563 (pin 0.571, inside the noise band), drawdown 8.8%; long run `2026-11-26_14-07-07` 0.602. The README pin is moved. Undo: `python scripts/v672_install.py restore`. Model age now counts from 2026-11-25 (the 180-day stop falls on 2027-05-24).
-- **R-MOE1 (#438, owner's choice 2026-11-28):** the legacy mixture of experts combined with `ml_a1` ranked worse in every class (p05 −0.025), so no Lean run and the new switch `phase_v2.model_book.legacy_moe` stays off; the offline book was higher (0.686 against 0.605, SE 0.038), reported only. N = 285.
+- **R-MOE1 (#438):** the legacy mixture of experts combined with `ml_a1` ranked worse in every class (p05 −0.025), so the rules changed nothing; the owner wired it in by override (2026-11-28) after a clean Lean run within the band: `2026-11-28_21-15-09` Sharpe 0.653 against 0.563, drawdown 8.8%; long window 0.614. `phase_v2.model_book.legacy_moe` is on, the README pin moved, undo with `python scripts/v672_research.py moe-restore`. #439: the alpha proof now deflates by N = 285.
 - **Verified on the PC (2026-11-28, after R-MOE1):** full `aq test --coverage --light-hypothesis` at 100% (58,218 statements; its one failure, the README's library count, synced and rerun green), `mkdocs build --strict`, the API pin, the clean checkout (7,875 passed, 0 failed), ruff, `aq phase check` (open only: the commit). Vault `v672-moe1-final` 0a14c0be.
 
 -----
@@ -105,7 +107,7 @@ Evidence lives in `ml/evaluation/v6610/` (gitignored): `alpha_behaviour.json`, `
 - **Rebuild the Docker images** before any paper or live deploy: V6.7.2 changed the live inputs (models, weights file, `config.json`). Skipped for this push (owner, 2026-11-28).
 - **Tag:** none for this push (owner, 2026-11-28). The next tag publishes R-EX1's example sequence model.
 - **`config.json` recipe:** *done 2026-11-28 (owner): `config.json` now trains g0008's recipe; the examples keep theirs (#437).*
-- **The legacy mixture of experts:** R-MOE1 failed its IC test (#438), so it stays off. Your call: wire it in anyway by override (a Lean run first, then `legacy_moe.enabled: true`), keep it off, or retire it (rule 9).
+- **The legacy mixture of experts:** wired in by owner override (#438), not verified; watch it on the forward record. A Docker rebuild carries it to a deploy.
 - **The first g0006 decision:** `python scripts/model_book_decide.py --session D --out ml/cycle/g0006_D.csv --ledger <worktree>/forward/decisions.jsonl --generation g0006`, then push the branch (RUNBOOK "Research cycle").
 - **Two decisions:** keep the model book at 30%? And should the kill switch's Sharpe, rank-IC, loss-streak, velocity and slippage triggers (off since V6.5.0 for a crypto sleeve) come back for a four-class book? Only the 15% drawdown lock and the 5% daily lock protect it now.
 - bestpractices.dev: enter the remaining answers so the badge reads "passing" (#366).

@@ -2,7 +2,7 @@
 
 Every bug and infrastructure issue found in this codebase, oldest first, with how it was fixed or why it stayed open. Numbers never change, because code and docs cite them; #73-76 don't exist, #88's first entry is #88a, and #112 appears twice (the second is marked).
 
-**Entries:** <!--fact:problems.total-->435<!--/fact--> up to #<!--fact:problems.last-->438<!--/fact-->: <!--fact:problems.fixed-->396<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->17<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->23<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
+**Entries:** <!--fact:problems.total-->440<!--/fact--> up to #<!--fact:problems.last-->443<!--/fact-->: <!--fact:problems.fixed-->401<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->18<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->22<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
 
 **Open now** (each needs a broker key, a forward record, a Codespace or the laptop):
 
@@ -2656,10 +2656,55 @@ Retrained on P2 (`v672_research.py experts`), the experts change little: bullish
 **Verification:** `tests/test_build_example_models.py` builds the example config from `config.json` with and without the adopted recipe and requires them equal.
 
 ### 438. The legacy mixture of experts does not improve the book's ranks (V6.7.2, R-MOE1)
-🔴 `closed` · 5/10
+🟡 `partial` · 5/10
 
 **Problem:** the owner asked whether the regime experts and their gate, which reach no trade (#428), could be wired into the decisions, after one fair test.
 
-**Fix:** none: R-MOE1, pre-registered (vault b446969d), scored the experts as main.py runs them (`model_weights.json`, the hand-written gate, no baseline) as `ml_m1` and combined it with g0008's `ml_a1` as `ml_x1` (the mean of the two daily ranks) in b03's `ml_a1` slot. Its IC test failed: `ml_x1` ranks worse than `ml_a1` in every class (equity 0.007 against 0.012, bonds 0.045 against 0.078, forex 0.085 against 0.089, crypto 0.120 against 0.123), bootstrap p05 −0.025; the experts alone reach 0.068 in forex and 0.074 in crypto, and below zero in equities and bonds. So no Lean run, and `phase_v2.model_book.legacy_moe` stays off. The offline book, reported only, was higher (Sharpe 0.686 against g0008's 0.605, bootstrap SE 0.038, the two blends' daily returns 0.995 correlated): more than the IC says, but offline books have beaten their Lean runs before.
+**Fix:** none: R-MOE1, pre-registered (vault b446969d), scored the experts as main.py runs them (`model_weights.json`, the hand-written gate, no baseline) as `ml_m1` and combined it with g0008's `ml_a1` as `ml_x1` (the mean of the two daily ranks) in b03's `ml_a1` slot. Its IC test failed: `ml_x1` ranks worse than `ml_a1` in every class (equity 0.007 against 0.012, bonds 0.045 against 0.078, forex 0.085 against 0.089, crypto 0.120 against 0.123), bootstrap p05 −0.025; the experts alone reach 0.068 in forex and 0.074 in crypto, and below zero in equities and bonds. By the rules nothing changed; the offline book, reported only, was higher (Sharpe 0.686 against g0008's 0.605, bootstrap SE 0.038). The owner then wired it in by override (2026-11-28, `moe1/owner_override.json`, vault a8e08bef), on a clean Lean run within the band: `2026-11-28_21-15-09` Sharpe 0.653 against the pin's 0.563 (paired difference +0.058, SE 0.035), drawdown 8.8%, and the long window `2026-11-28_21-31-04` 0.614 against 0.602 at 13.6%. `phase_v2.model_book.legacy_moe` is on; the README pin moved to both runs; undo with `python scripts/v672_research.py moe-restore`. Labelled "wired in by owner override, not verified".
 
-**Verification:** `ml/evaluation/v672/moe1/` (`rules.json`, `ic.json`, `book.json`, `verdict.json`, `offline_band.json`); 300 random rows match the live per-row path to 5e-7 (the files' six decimals), and the per-row gate rebuild wrote the same bytes; one counted row in `ml/evaluation/v672/trial_ledger.jsonl`, vault 08521957. The wiring (`installed_long_sources`, `v669_book.py scores`) ships tested and off. The deflated-Sharpe N is now 285.
+**Verification:** `ml/evaluation/v672/moe1/` (`rules.json`, `ic.json`, `book.json`, `verdict.json`, `offline_band.json`); 300 random rows match the live per-row path to 5e-7 (the files' six decimals), and the per-row gate rebuild wrote the same bytes; one counted row in `ml/evaluation/v672/trial_ledger.jsonl`, vault 08521957. The decision path (`installed_long_sources`, `v669_book.py scores`) rebuilds the trial's tables byte for byte (ml_a1 ranked at its stored six decimals; at full precision 3% of the ranks differed) and the installed weight file to 5e-9 (`moe1/parity.json`). The deflated-Sharpe N is now 285.
+
+### 439. The README's deflated Sharpe counted 258 trials, not the project's N (V6.7.2)
+🟢 `fixed` · 4/10
+
+**Problem:** `aq_cli._phase_deflation_inputs`, which `aq evaluate --alpha-proof` deflates with, listed the trial ledgers by hand and never got V6.7.2's, so the README's alpha block read "deflated over 258 ledger trials" beside an N of 285: the deflated Sharpe was too kind.
+
+**Fix:** it uses `trial_ledger.project_deflation_inputs` (every ledger of `PROJECT_LEDGERS`, the same window), the N `aq trials count` reports.
+
+**Verification:** `tests/test_ci_divergence_fixes.py` (a V6.7.2 ledger row now counts); the README's alpha block reads 285 after rerunning both alpha proofs. The deflated-Sharpe N is now 285.
+
+### 440. The axiom check asked Lean for names in a file's first namespace only (V6.7.2)
+🟢 `fixed` · 4/10
+
+**Problem:** `scripts/check_axioms.py` named every theorem of a file with the file's first `namespace`. `StackRules.lean` opens a second one (`AetherFormal.StackRules.Exact`), so its three theorems were looked up under names that do not exist, Lean printed nothing for them, and CI's Formal proofs job failed on V6.7.2.1.
+
+**Fix:** each theorem takes the namespace in effect where it stands (`namespace_at`: a `namespace` opens a scope inside the current one, `section`, `noncomputable section` and `mutual` open nothing, `end` closes the innermost).
+
+**Verification:** `tests/test_check_axioms.py` (every kind of scope); exactly those three names change, and the real check on this PC reads 337 theorems, 0 problems.
+
+### 441. `aq queue add NAME -- COMMAND` failed on Python 3.11 (V6.7.2)
+🟢 `fixed` · 4/10
+
+**Problem:** with `NAME` and an empty `nargs="*"` command after it, Python 3.11's argparse bound both to `NAME` and then rejected the words after `--` as unrecognized; 3.12 and later parse it. The PC runs 3.14, so only CI's python-tests and the cli matrix (3.11) failed on V6.7.2.1.
+
+**Fix:** the queue commands' parser keeps everything after the first `--` whole as the command before argparse reads the rest (`_command_tail_parser`); without `--` nothing changes.
+
+**Verification:** `tests/test_aq_devtools.py` (a command holding options and a second `--`, the parser itself with and without `--`); `aq_devtools.py` at 100%.
+
+### 442. `aq ci logs` died on a UTF-8 byte in gh's log (V6.7.2)
+🟢 `fixed` · 3/10
+
+**Problem:** `run_capture` decoded every subprocess's output in the Windows locale (cp1252); a UTF-8 byte in `gh run view --log-failed` raised in the reader thread, so `aq ci logs` printed a traceback and no failure line.
+
+**Fix:** `run_capture` decodes with `errors="replace"`: a byte the locale cannot read becomes U+FFFD and the rest of the log is read.
+
+**Verification:** `tests/test_aq_devtools.py` (`run_capture` asks for the replacing decode).
+
+### 443. `aq check` from PowerShell ran no gate (V6.7.2)
+🟢 `fixed` · 5/10
+
+**Problem:** outside Git Bash `shutil.which("sh")` finds nothing and `which("bash")` finds `C:\Windows\System32\bash.exe`, the WSL launcher, whose Linux bash could not read the hook's Windows path; it printed one error and ran none of the pre-commit gates (`git commit` itself was never affected: git runs hooks in its own sh).
+
+**Fix:** the hook runs in Git for Windows' own `bin/sh.exe` above `git.exe`, else an `sh` or `bash` on PATH that is not System32's, and gets a forward-slash path. The driver's own test now runs it as a script, so the changed-modules gate covers its `__main__` line too.
+
+**Verification:** `tests/test_aq_devtools.py` (Git's sh, the WSL launcher refused); `aq check` from cmd ran every gate (1,075 tests, the changed modules at 100%).

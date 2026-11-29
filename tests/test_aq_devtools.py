@@ -151,6 +151,22 @@ def test_commit_skips_only_coverage_and_check_runs_the_hook(run, monkeypatch, ca
     assert dev.cmd_check(ns(no_coverage=False)) == 1
 
 
+def test_the_hook_runs_in_gits_own_sh_never_the_wsl_launcher(tmp_path, monkeypatch):
+    """#443: from PowerShell `which("bash")` is System32's WSL launcher, whose Linux bash cannot read a Windows path."""
+    git = tmp_path / "Git" / "cmd" / "git.exe"
+    (tmp_path / "Git" / "bin").mkdir(parents=True)
+    (tmp_path / "Git" / "bin" / "sh.exe").write_text("", encoding="utf-8")
+    found = {"git": str(git), "sh": None, "bash": "C:/Windows/System32/bash.exe"}
+    monkeypatch.setattr(dev.shutil, "which", lambda name: found[name])
+    assert dev._hook_shell() == str(tmp_path / "Git" / "bin" / "sh.exe")
+    found["git"] = str(tmp_path / "elsewhere" / "git.exe")
+    assert dev._hook_shell() is None, "no Git sh and only the WSL launcher: none"
+    found["bash"] = "/usr/bin/bash"
+    assert dev._hook_shell() == "/usr/bin/bash"
+    found["git"] = None
+    assert dev._hook_shell() == "/usr/bin/bash"
+
+
 # ---------------------------------------------------------------------------
 # doctor, version, completion, help
 # ---------------------------------------------------------------------------
@@ -903,3 +919,31 @@ def test_the_queue_flag_queues_the_command_instead_of_running_it(tmp_path, monke
     with pytest.raises(SystemExit):
         aq_cli.main()
     assert run_queue.load(tmp_path / "queue" / "night")["runs"][2]["label"] == "aq lab train m1"
+
+
+def test_a_queued_command_is_everything_after_the_first_double_dash(tmp_path, monkeypatch, capsys):
+    """#441: Python 3.11's argparse bound the empty `run_command` with NAME and rejected the words after `--`."""
+    monkeypatch.setattr(dev, "QUEUE_ROOT", tmp_path / "queue")
+    assert _aq("queue", "add", "night", "--label", "x", "--json", "--", "aq", "train", "--walk-forward", "--", "--seed", "1") == 0
+    assert json.loads(capsys.readouterr().out)["added"][0]["command"] == ["aq", "train", "--walk-forward", "--", "--seed", "1"]
+    parser = dev._command_tail_parser(argparse.ArgumentParser)()
+    parser.add_argument("name")
+    parser.add_argument("--label")
+    parser.add_argument("run_command", nargs="*")
+    parsed, extras = parser.parse_known_args(["night", "--label", "y", "--", "aq", "--x"])
+    assert (parsed.name, parsed.label, parsed.run_command, extras) == ("night", "y", ["aq", "--x"], [])
+    assert parser.parse_known_args(["night", "aq"])[0].run_command == ["aq"], "without -- argparse decides as before"
+    monkeypatch.setattr(sys, "argv", ["aq", "night", "--", "run"])
+    assert parser.parse_known_args()[0].run_command == ["run"]
+
+
+def test_run_capture_never_dies_on_a_byte_the_locale_cannot_decode(monkeypatch):
+    """#442: gh's UTF-8 log decoded as cp1252 killed the reader thread of `aq ci logs`."""
+    seen = {}
+
+    def fake(command, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(dev, "RUN", fake)
+    assert dev.run_capture(["gh", "run", "view"]) == (0, "ok") and seen["errors"] == "replace" and seen["text"] is True

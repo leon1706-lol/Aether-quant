@@ -331,3 +331,6 @@ def test_the_legacy_moe_switch_moves_only_ml_a1s_slot_and_its_tables_come_from_t
     moe = tables["inst_m1"].set_index("ticker")["score"]
     assert set(moe.index) == {"A", "B"} and moe["A"] == pytest.approx(1 / (1 + np.exp(-0.5))) and moe["A"] > moe["B"], "one expert: its own probability"
     assert tables["inst_x1"]["score"].tolist() == [0.75, 0.75], "A ranks first on the experts, B on ml_a1"
+    near = inst_a1.assign(score=[0.5000004, 0.4999996])
+    tied = rnd.installed_moe_tables(tmp_path, config, dataset, near, start="2023-07-01", end="2023-07-31")["inst_x1"]
+    assert tied["score"].tolist() == [0.875, 0.625], "both are 0.500000 as stored: a tie on ml_a1, the experts decide"
