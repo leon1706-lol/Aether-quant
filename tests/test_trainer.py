@@ -186,3 +186,52 @@ def test_a_model_file_is_required_and_its_own_import_errors_say_what_is_missing(
     monkeypatch.setitem(sys.modules, "torch", None)
     with pytest.raises(trainer.TorchMissing, match=r"aether-quant\[train\]"):
         trainer.load_model_module(folder)
+
+
+# V6.7.3: compute options in the lab (a GPU machine's branches run on the CPU through the "cpu:0" device alias)
+
+
+def _ic(lab, name, **kwargs):
+    from retraining.compute import ComputeOptions
+
+    options = kwargs.pop("options", None)
+    return trainer.train_run(lab, name, log=lambda line: None, compute=ComputeOptions(**options, source="flags") if options else None, **kwargs)
+
+
+def test_a_default_run_records_no_compute_block_and_bf16_on_the_cpu_records_one(tmp_path):
+    pytest.importorskip("torch")
+    lab = make_lab(tmp_path / "lab", models={"mt": "multitask"}, epochs=2)
+    plain = _ic(lab, "mt")
+    assert "compute" not in plain
+    bf16 = _ic(lab, "mt", options={"precision": "bf16"})
+    assert bf16["compute"]["precision"] == "bf16" and bf16["compute"]["resolved_device"] == "cpu" and np.isfinite(bf16["metrics"]["oof_ic_mean"])
+
+
+def test_a_failed_compile_is_recorded_and_training_goes_on_in_eager_mode(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    lab = make_lab(tmp_path / "lab", models={"mt": "multitask"}, epochs=2)
+    monkeypatch.setattr(torch, "compile", lambda model, mode=None: (_ for _ in ()).throw(RuntimeError("no triton here")))
+    record = _ic(lab, "mt", options={"compile": "default"})
+    assert record["compute"]["compile_status"].startswith("fallback: RuntimeError") and np.isfinite(record["metrics"]["oof_ic_mean"])
+
+
+@pytest.mark.parametrize("template,epochs", [("mlp", 2), ("tcn", 2)])
+def test_resident_data_on_a_device_trains_the_same_model(tmp_path, monkeypatch, template, epochs):
+    pytest.importorskip("torch")
+    from retraining import compute as compute_lib
+
+    lab = make_lab(tmp_path / "lab", models={"m": template}, epochs=epochs)
+    plain = _ic(lab, "m")
+    monkeypatch.setattr(compute_lib, "apply_compute", lambda opts, *args, **kwargs: "cpu:0")  # not "cpu", so the device branches run; the tensors are still on the CPU
+    resident = _ic(lab, "m", options={"resident": True})
+    assert resident["metrics"]["oof_ic_mean"] == pytest.approx(plain["metrics"]["oof_ic_mean"], abs=1e-6)
+    assert resident["compute"]["resident"] is True
+
+
+def test_batches_come_from_numpy_or_resident_tensors_alike():
+    torch = pytest.importorskip("torch")
+    x = np.arange(24, dtype=np.float32).reshape(8, 3)
+    windows = np.array([[-1, 0], [0, 1], [1, 2], [2, 3]], dtype=np.int32)
+    rows = np.array([3, 1])
+    assert torch.equal(trainer._inputs(torch.from_numpy(x), rows, None), trainer._inputs(x, rows, None))
+    assert torch.equal(trainer._inputs(torch.from_numpy(x), rows, torch.from_numpy(windows)), trainer._inputs(x, rows, windows))

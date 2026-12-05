@@ -22,8 +22,10 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from zipfile import ZipFile
 
 import joblib
@@ -150,6 +152,7 @@ from liquidity import estimate_high_low_spread
 from liquidity.market_liquidity import TYPICAL_SPREAD_BY_TYPE
 from performance_probe import install_sigterm_witness
 from regime import build_model_input_regime_vector
+from retraining.compute import ComputeOptions, add_compute_arguments, apply_compute, compute_argv, compute_env, options_from_args, with_profile
 from topology import build_market_topology
 from topology.market_topology import ELEVATED_VOLATILITY_THRESHOLD, resolve_elevated_volatility_thresholds
 
@@ -286,9 +289,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--memory-profile",
-        choices=("standard", "low"),
+        choices=("standard", "low", "high"),
         default="standard",
-        help="standard (default) or low: train on a small machine (the trainers' own --memory-profile)",
+        help="standard (default); low: train on a small machine; high: a workstation (resident data, dataset cache) (the trainers' own --memory-profile)",
     )
     parser.add_argument(
         "--include-multitask",
@@ -311,6 +314,12 @@ def parse_args() -> argparse.Namespace:
             "(only with --walk-forward) - each name must already exist in config.json's tracked_metrics list."
         ),
     )
+    parser.add_argument(
+        "--window-jobs", type=int, default=1, metavar="N",
+        help="With --walk-forward: run up to N windows' trainers at once (the parent still builds datasets in order; results equal the sequential run's)",
+    )
+    parser.add_argument("--min-ram-gb", type=float, default=None, help="With --window-jobs: override the memory profile's minimum RAM per job")
+    add_compute_arguments(parser)
     return parser.parse_args()
 
 
@@ -3853,8 +3862,10 @@ def train_model(
     metrics_path: Path = TRAINING_METRICS_PATH,
     strategy_report_path: Path = STRATEGY_REPORT_PATH,
     equity_curves_path: Path = EQUITY_CURVES_PATH,
+    compute: ComputeOptions | None = None,
 ) -> dict:
-    """Trains the baseline model and writes its artifacts.
+    """Trains the baseline model and writes its artifacts. `compute` (retraining.compute) picks the device and threads; the default
+    is the CPU, whatever CUDA the machine has.
 
     Output paths default to the active ml//backtests locations so every
     existing call site is unaffected; candidate training (V2-17) passes
@@ -3869,7 +3880,7 @@ def train_model(
         feature_names += select_model_context_columns(dataset.columns)
 
     set_seed(int(training_config["seed"]))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(apply_compute(compute or ComputeOptions()))
 
     training_dataset = dataset
     if "training_eligible" in dataset.columns:
@@ -5196,6 +5207,7 @@ def train_expert_models(
     dataset_manifest: dict,
     output_dir: Path = EXPERT_MODEL_DIR,
     metrics_path: Path = EXPERT_TRAINING_METRICS_PATH,
+    compute: ComputeOptions | None = None,
 ) -> dict:
     annotated_dataset, expert_dataset_manifest = build_expert_dataset_manifest(dataset, dataset_manifest, config)
     eligible = annotated_dataset
@@ -5204,7 +5216,7 @@ def train_expert_models(
 
     model_config, training_config = _expert_training_config(config)
     feature_names = _feature_names_for_model(config, annotated_dataset)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(apply_compute(compute or ComputeOptions()))
 
     # Per-expert multitask (direction+magnitude+volatility) training config -
     # reuses phase_v2.retraining.multitask_training's magnitude_loss_weight/
@@ -5761,6 +5773,8 @@ def _run_walk_forward_trainer(
     timeout_seconds: int,
     memory_profile: str = "standard",
     resume: bool = False,
+    compute: ComputeOptions | None = None,
+    window_jobs: int = 1,
 ) -> dict | None:
     """V5.1 Phase 4 (Step 4.2) - best-effort per-window subprocess call to
     train_multitask.py/train_sequence.py, same never-fatal contract as
@@ -5776,7 +5790,10 @@ def _run_walk_forward_trainer(
     rows in a short window).
 
     V6.6.10, `resume` (a resumed walk-forward): a trainer that already finished in this window (its metrics file is written last) is
-    not run again, and the sequence trainer continues from its per-epoch checkpoint (`--resume`, written under the low profile)."""
+    not run again, and the sequence trainer continues from its per-epoch checkpoint (`--resume`, written under the low profile).
+
+    V6.7.3, `compute`: the trainer is started with the same compute options (device, precision, ...), and with the BLAS thread variables
+    shared among `window_jobs` windows running at once."""
     metrics_name = "multitask_training_metrics.json" if "multitask" in script_name else "sequence_training_metrics.json"
     metrics_path = ML_DIR / "versions" / version_id / metrics_name
     if resume and metrics_path.exists():
@@ -5795,11 +5812,13 @@ def _run_walk_forward_trainer(
                 "--config-path", str(config_path),
                 *(["--memory-profile", memory_profile] if memory_profile != "standard" else []),
                 *(["--resume"] if continue_checkpoint else []),
+                *compute_argv(compute or ComputeOptions()),
             ],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
             timeout=timeout_seconds, check=False,
+            env=compute_env(compute or ComputeOptions(), jobs=window_jobs),
         )
     except Exception as exc:  # never let a best-effort subprocess crash the walk-forward run (a timeout lands here too)
         LOGGER.warning("walk-forward: %s subprocess failed for %s - %s", script_name, version_id, exc)
@@ -5939,7 +5958,7 @@ def _load_walk_forward_window_result(run_id: str, window_index: int, trainers: t
 
 def _run_walk_forward(
     config: dict, data_summary: dict, step_days: int, mode: str, resume_run_id: str | None = None, memory_profile: str = "standard",
-    run_id_file: str | None = None,
+    run_id_file: str | None = None, compute: ComputeOptions | None = None, window_jobs: int = 1,
 ) -> dict:
     """Phase 4 of the 5/10 -> 9/10 roadmap: `python train.py --walk-forward`'s
     implementation - runs the baseline model's existing dataset-build +
@@ -5966,6 +5985,11 @@ def _run_walk_forward(
     against whichever of those two models trained (sequence preferred,
     matching phase_v2.rank_signal.model_priority's own precedent),
     producing net_performance_by_window.
+
+    V6.7.3, `window_jobs` > 1: the parent still builds each window's dataset and baseline in order (every random draw lands where it did),
+    while up to `window_jobs` windows' trainers, net-performance step and saved result run on worker threads; the summary is aggregated
+    in window order, so it equals the sequential run's. A window that fails leaves `window.failed` (a resumed run retries it) once the
+    others have finished.
     """
     walk_forward_config = config.get("phase_v2", {}).get("retraining", {}).get("walk_forward", {})
     train_span_days = int(walk_forward_config.get("train_span_days", 1095))
@@ -6017,130 +6041,14 @@ def _run_walk_forward(
     net_performance_by_window: list[dict] = []
     sector_by_ticker = load_sector_mapping(config) if net_performance_enabled else {}
 
-    for window_index, window in enumerate(windows):
-        enabled_trainers = tuple(name for name, on in (("train_multitask", train_multitask_enabled), ("train_sequence", train_sequence_enabled)) if on)
-        saved_result = _load_walk_forward_window_result(run_id, window_index, enabled_trainers) if resume_run_id else None
-        if saved_result is not None:
-            LOGGER.info("walk-forward window %s/%s already complete - resuming past it.", window_index + 1, len(windows))
-            window_results.append(saved_result["window_result"])
-            backtest_mcc_by_window.append(float(saved_result["backtest_mcc"]))
-            for name, value in saved_result.get("tracked_values", {}).items():
-                tracked_values_by_metric.setdefault(name, []).append(float(value))
-            if saved_result.get("net_performance") is not None:
-                net_performance_by_window.append(saved_result["net_performance"])
-            continue
-
-        window_config = copy.deepcopy(config)
-        window_config["phase1"]["windows"] = {
-            **window,
-            **{
-                key: config["phase1"]["windows"][key]
-                for key in ("purge_label_horizon_days",)
-                if key in config["phase1"].get("windows", {})
-            },
-        }
-        LOGGER.info(
-            "walk-forward window %s/%s: train=%s..%s validation=%s..%s backtest=%s..%s",
-            window_index + 1, len(windows),
-            window["training"]["start"], window["training"]["end"],
-            window["validation"]["start"], window["validation"]["end"],
-            window["backtest"]["start"], window["backtest"]["end"],
-        )
-
-        version_id = f"{run_id}/window_{window_index}"
-        paths = candidate_output_paths(version_id)
-        reused = _reusable_window_parts(paths) if resume_run_id else {}
-        dataset = None
-        if "dataset_manifest" in reused:
-            dataset_manifest = reused["dataset_manifest"]
-            LOGGER.info("walk-forward window %s/%s: its dataset was written completely before - reusing it.", window_index + 1, len(windows))
-        else:
-            dataset, metadata = build_feature_dataset(window_config)
-            asset_quality = build_asset_quality(window_config, dataset, metadata)
-            dataset = apply_asset_quality_flags(dataset, asset_quality)
-
-            feature_config = window_config["phase1"]["features"]
-            winsorize_quantiles = tuple(feature_config.get("winsorize_quantiles", (0.001, 0.999)))
-            clip_sigma = float(feature_config.get("scaled_feature_clip_sigma", 10.0))
-            dataset, scaler, clip_sigma = fit_and_apply_scaler(
-                dataset, feature_names, winsorize_quantiles=winsorize_quantiles, clip_sigma=clip_sigma,
-            )
-            dataset, _ = add_asset_context_features(
-                dataset, [asset["ticker"] for asset in window_config["phase1"]["universe"]["assets"]],
-            )
-            dataset, _ = add_asset_class_context_features(dataset, asset_class_by_ticker_from_config(window_config))
-            dataset_manifest = build_dataset_manifest(window_config, dataset, {}, metadata, asset_quality)
-
-            paths["version_dir"].mkdir(parents=True, exist_ok=True)
-            write_scaler_artifacts(
-                scaler, dataset_manifest, scaler_path=paths["scaler"], scaler_stats_path=paths["scaler_stats"],
-                clip_sigma=clip_sigma,
-            )
-            paths["dataset_manifest"].write_text(json.dumps(dataset_manifest, indent=2), encoding="utf-8")
-            # Per-window dataset + schema for the multitask/sequence subprocesses below (the active schema does not match this window).
-            # Written beside its name and renamed, then marked complete: a resumed window reuses only a dataset written to its end.
-            partial = paths["full_dataset"].with_name(paths["full_dataset"].name + ".partial")
-            dataset.to_csv(partial, index=False)
-            partial.replace(paths["full_dataset"])
-            paths["feature_schema"].write_text(
-                json.dumps(build_feature_schema_payload(dataset_manifest), indent=2), encoding="utf-8"
-            )
-            atomic_write_json(paths["version_dir"] / WALK_FORWARD_DATASET_DONE_FILENAME, {"rows": len(dataset)})
-
-        if "metrics" in reused:
-            training_metrics = reused["metrics"]
-            LOGGER.info("walk-forward window %s/%s: its baseline finished before - reusing it.", window_index + 1, len(windows))
-        else:
-            if dataset is None:
-                dataset = _read_window_dataset(paths["full_dataset"], memory_profile)
-            if memory_profile == "low":
-                dataset = compact_dataset_for_training(dataset)  # after the CSV is written: the trainers' inputs are float32 anyway
-            training_result = train_model(
-                window_config, dataset,
-                checkpoint_path=paths["model_checkpoint"], metrics_path=paths["training_metrics"],
-                strategy_report_path=paths["strategy_report"], equity_curves_path=paths["equity_curves"],
-            )
-            write_model_export(
-                window_config, data_summary, dataset_manifest=dataset_manifest, training_result=training_result,
-                weights_path=paths["model_weights"], dataset_manifest_path=paths["dataset_manifest"],
-                scaler_path=paths["scaler"], scaler_stats_path=paths["scaler_stats"],
-                checkpoint_path=paths["model_checkpoint"], metrics_path=paths["training_metrics"],
-                strategy_report_path=paths["strategy_report"],
-            )
-            training_metrics = training_result["metrics"]
-            atomic_write_json(paths["version_dir"] / WALK_FORWARD_BASELINE_DONE_FILENAME, {"metrics": training_metrics})
-
-        backtest_mcc = float(training_metrics["backtest"].get("mcc", 0.0) or 0.0)
-        backtest_mcc_by_window.append(backtest_mcc)
-
-        # V5.1 Phase 4 memory fix - the parent process's own `dataset`
-        # (already written to paths["full_dataset"] above) is no longer
-        # needed until the net-performance block far below, but the
-        # multitask/sequence subprocess calls immediately after this point
-        # each load their OWN full copy of that same window's dataset from
-        # disk into a SEPARATE process's memory - while the parent is
-        # BLOCKED waiting on subprocess.run(), the parent's already-resident
-        # `dataset` and the child's freshly-loaded copy (plus the child's
-        # own dense (rows, window, features) sequence-tensor allocation)
-        # are concurrently resident on the SAME machine. On a 7.8GB/no-swap
-        # Codespace this externally SIGTERM'd the sequence subprocess for
-        # every window whose row count grew past ~130k (windows 2-5 of a
-        # real 6-window run all failed here, rc=-15, mid tensor-build,
-        # windows 0-1's smaller row counts succeeded). Freeing it here and
-        # re-reading only if/when net-performance actually needs it removes
-        # the parent's contribution to that peak, at the cost of one extra
-        # CSV read per window (cheap relative to a subprocess retrain).
-        dataset = None
-        gc.collect()
-
-        # V5.1 Phase 4, Step 4.2 - config-gated multi-model walk-forward.
-        window_config_path = paths["version_dir"] / "config.json"
-        window_config_path.write_text(json.dumps(window_config, indent=2), encoding="utf-8")
-
+    def finish_window(window_index, window, version_id, paths, window_config, window_config_path, dataset_manifest, backtest_mcc, training_metrics):
+        """A window's trainers, tracked metrics, net performance and saved result. Everything it needs is an argument or fixed for the run,
+        so it can run on a worker thread while the parent builds the next window's dataset."""
         multitask_metrics = (
             _run_walk_forward_trainer(
                 "train_multitask.py", version_id, paths["full_dataset"], paths["feature_schema"],
                 window_config_path, timeout_seconds=multitask_timeout_seconds, memory_profile=memory_profile, resume=resume_run_id is not None,
+                compute=compute, window_jobs=window_jobs,
             )
             if train_multitask_enabled else None
         )
@@ -6148,6 +6056,7 @@ def _run_walk_forward(
             _run_walk_forward_trainer(
                 "train_sequence.py", version_id, paths["full_dataset"], paths["feature_schema"],
                 window_config_path, timeout_seconds=sequence_timeout_seconds, memory_profile=memory_profile, resume=resume_run_id is not None,
+                compute=compute, window_jobs=window_jobs,
             )
             if train_sequence_enabled else None
         )
@@ -6162,7 +6071,6 @@ def _run_walk_forward(
         for entry in tracked_metrics_config:
             value = extract_metric_by_path(window_metrics_artifacts.get(entry["artifact"]), entry["path"])
             if value is not None:
-                tracked_values_by_metric.setdefault(entry["name"], []).append(value)
                 window_tracked_values[entry["name"]] = value
         window_net_performance = None
 
@@ -6209,20 +6117,162 @@ def _run_walk_forward(
                     )
             if net_result is not None:
                 window_net_performance = {"window_index": window_index, **net_result}
-                net_performance_by_window.append(window_net_performance)
 
         window_result = {"window": window, "version_id": version_id, "backtest_mcc": backtest_mcc}
-        window_results.append(window_result)
-        atomic_write_json(
-            ML_DIR / "versions" / run_id / f"window_{window_index}" / WALK_FORWARD_WINDOW_RESULT_FILENAME,
-            {
-                "window_result": window_result,
-                "backtest_mcc": backtest_mcc,
-                "tracked_values": window_tracked_values,
-                "net_performance": window_net_performance,
-            },
-        )
+        payload = {
+            "window_result": window_result,
+            "backtest_mcc": backtest_mcc,
+            "tracked_values": window_tracked_values,
+            "net_performance": window_net_performance,
+        }
+        atomic_write_json(ML_DIR / "versions" / run_id / f"window_{window_index}" / WALK_FORWARD_WINDOW_RESULT_FILENAME, payload)
         LOGGER.info("walk-forward window %s/%s backtest MCC: %.4f", window_index + 1, len(windows), backtest_mcc)
+        return payload
+
+    payloads: dict[int, dict] = {}
+    running: dict[int, Any] = {}
+    pool = ThreadPoolExecutor(max_workers=window_jobs) if window_jobs > 1 else None
+    try:
+        for window_index, window in enumerate(windows):
+            enabled_trainers = tuple(name for name, on in (("train_multitask", train_multitask_enabled), ("train_sequence", train_sequence_enabled)) if on)
+            saved_result = _load_walk_forward_window_result(run_id, window_index, enabled_trainers) if resume_run_id else None
+            if saved_result is not None:
+                LOGGER.info("walk-forward window %s/%s already complete - resuming past it.", window_index + 1, len(windows))
+                payloads[window_index] = saved_result
+                continue
+
+            window_config = copy.deepcopy(config)
+            window_config["phase1"]["windows"] = {
+                **window,
+                **{
+                    key: config["phase1"]["windows"][key]
+                    for key in ("purge_label_horizon_days",)
+                    if key in config["phase1"].get("windows", {})
+                },
+            }
+            LOGGER.info(
+                "walk-forward window %s/%s: train=%s..%s validation=%s..%s backtest=%s..%s",
+                window_index + 1, len(windows),
+                window["training"]["start"], window["training"]["end"],
+                window["validation"]["start"], window["validation"]["end"],
+                window["backtest"]["start"], window["backtest"]["end"],
+            )
+
+            version_id = f"{run_id}/window_{window_index}"
+            paths = candidate_output_paths(version_id)
+            reused = _reusable_window_parts(paths) if resume_run_id else {}
+            dataset = None
+            if "dataset_manifest" in reused:
+                dataset_manifest = reused["dataset_manifest"]
+                LOGGER.info("walk-forward window %s/%s: its dataset was written completely before - reusing it.", window_index + 1, len(windows))
+            else:
+                dataset, metadata = build_feature_dataset(window_config)
+                asset_quality = build_asset_quality(window_config, dataset, metadata)
+                dataset = apply_asset_quality_flags(dataset, asset_quality)
+
+                feature_config = window_config["phase1"]["features"]
+                winsorize_quantiles = tuple(feature_config.get("winsorize_quantiles", (0.001, 0.999)))
+                clip_sigma = float(feature_config.get("scaled_feature_clip_sigma", 10.0))
+                dataset, scaler, clip_sigma = fit_and_apply_scaler(
+                    dataset, feature_names, winsorize_quantiles=winsorize_quantiles, clip_sigma=clip_sigma,
+                )
+                dataset, _ = add_asset_context_features(
+                    dataset, [asset["ticker"] for asset in window_config["phase1"]["universe"]["assets"]],
+                )
+                dataset, _ = add_asset_class_context_features(dataset, asset_class_by_ticker_from_config(window_config))
+                dataset_manifest = build_dataset_manifest(window_config, dataset, {}, metadata, asset_quality)
+
+                paths["version_dir"].mkdir(parents=True, exist_ok=True)
+                write_scaler_artifacts(
+                    scaler, dataset_manifest, scaler_path=paths["scaler"], scaler_stats_path=paths["scaler_stats"],
+                    clip_sigma=clip_sigma,
+                )
+                paths["dataset_manifest"].write_text(json.dumps(dataset_manifest, indent=2), encoding="utf-8")
+                # Per-window dataset + schema for the multitask/sequence subprocesses below (the active schema does not match this window).
+                # Written beside its name and renamed, then marked complete: a resumed window reuses only a dataset written to its end.
+                partial = paths["full_dataset"].with_name(paths["full_dataset"].name + ".partial")
+                dataset.to_csv(partial, index=False)
+                partial.replace(paths["full_dataset"])
+                paths["feature_schema"].write_text(
+                    json.dumps(build_feature_schema_payload(dataset_manifest), indent=2), encoding="utf-8"
+                )
+                atomic_write_json(paths["version_dir"] / WALK_FORWARD_DATASET_DONE_FILENAME, {"rows": len(dataset)})
+
+            if "metrics" in reused:
+                training_metrics = reused["metrics"]
+                LOGGER.info("walk-forward window %s/%s: its baseline finished before - reusing it.", window_index + 1, len(windows))
+            else:
+                if dataset is None:
+                    dataset = _read_window_dataset(paths["full_dataset"], memory_profile)
+                if memory_profile == "low":
+                    dataset = compact_dataset_for_training(dataset)  # after the CSV is written: the trainers' inputs are float32 anyway
+                training_result = train_model(
+                    window_config, dataset,
+                    checkpoint_path=paths["model_checkpoint"], metrics_path=paths["training_metrics"],
+                    strategy_report_path=paths["strategy_report"], equity_curves_path=paths["equity_curves"],
+                )
+                write_model_export(
+                    window_config, data_summary, dataset_manifest=dataset_manifest, training_result=training_result,
+                    weights_path=paths["model_weights"], dataset_manifest_path=paths["dataset_manifest"],
+                    scaler_path=paths["scaler"], scaler_stats_path=paths["scaler_stats"],
+                    checkpoint_path=paths["model_checkpoint"], metrics_path=paths["training_metrics"],
+                    strategy_report_path=paths["strategy_report"],
+                )
+                training_metrics = training_result["metrics"]
+                atomic_write_json(paths["version_dir"] / WALK_FORWARD_BASELINE_DONE_FILENAME, {"metrics": training_metrics})
+
+            backtest_mcc = float(training_metrics["backtest"].get("mcc", 0.0) or 0.0)
+
+            # V5.1 Phase 4 memory fix - the parent process's own `dataset`
+            # (already written to paths["full_dataset"] above) is no longer
+            # needed until the net-performance block far below, but the
+            # multitask/sequence subprocess calls immediately after this point
+            # each load their OWN full copy of that same window's dataset from
+            # disk into a SEPARATE process's memory - while the parent is
+            # BLOCKED waiting on subprocess.run(), the parent's already-resident
+            # `dataset` and the child's freshly-loaded copy (plus the child's
+            # own dense (rows, window, features) sequence-tensor allocation)
+            # are concurrently resident on the SAME machine. On a 7.8GB/no-swap
+            # Codespace this externally SIGTERM'd the sequence subprocess for
+            # every window whose row count grew past ~130k (windows 2-5 of a
+            # real 6-window run all failed here, rc=-15, mid tensor-build,
+            # windows 0-1's smaller row counts succeeded). Freeing it here and
+            # re-reading only if/when net-performance actually needs it removes
+            # the parent's contribution to that peak, at the cost of one extra
+            # CSV read per window (cheap relative to a subprocess retrain).
+            dataset = None
+            gc.collect()
+
+            # V5.1 Phase 4, Step 4.2 - config-gated multi-model walk-forward.
+            window_config_path = paths["version_dir"] / "config.json"
+            window_config_path.write_text(json.dumps(window_config, indent=2), encoding="utf-8")
+
+            arguments = (window_index, window, version_id, paths, window_config, window_config_path, dataset_manifest, backtest_mcc, training_metrics)
+            if pool is None:
+                payloads[window_index] = finish_window(*arguments)
+            else:
+                running[window_index] = pool.submit(finish_window, *arguments)
+        errors: list[tuple[int, BaseException]] = []
+        for window_index, future in running.items():
+            try:
+                payloads[window_index] = future.result()
+            except Exception as error:  # the others finish; a resumed run retries this window (#408's marker)
+                errors.append((window_index, error))
+                _mark_trainer_failed(ML_DIR / "versions" / run_id / f"window_{window_index}" / f"window{WALK_FORWARD_TRAINER_FAILED_SUFFIX}", f"{type(error).__name__}: {error}")
+        if errors:
+            raise errors[0][1]
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    for window_index in sorted(payloads):
+        saved = payloads[window_index]
+        window_results.append(saved["window_result"])
+        backtest_mcc_by_window.append(float(saved["backtest_mcc"]))
+        for name, value in saved.get("tracked_values", {}).items():
+            tracked_values_by_metric.setdefault(name, []).append(float(value))
+        if saved.get("net_performance") is not None:
+            net_performance_by_window.append(saved["net_performance"])
 
     summary = summarize_walk_forward_run(backtest_mcc_by_window)
     summary_by_metric = {name: summarize_walk_forward_run(values) for name, values in tracked_values_by_metric.items()}
@@ -6256,6 +6306,22 @@ def main() -> int:
     args = parse_args()
     if args.candidate and not args.version_id:
         raise SystemExit("--candidate requires --version-id")
+    from retraining.slicing import memory_profile as _memory_profile
+
+    compute_options = with_profile(options_from_args(args), _memory_profile(args.memory_profile))
+    if args.window_jobs < 1:
+        raise SystemExit("--window-jobs must be 1 or more")
+    if compute_options.precision != "fp32" or compute_options.compile != "off":
+        LOGGER.warning("compute: the baseline and expert models train in fp32, eagerly; --precision and --compile apply to the multitask, sequence and gating trainers")
+    if args.window_jobs > 1:
+        if not args.walk_forward:
+            raise SystemExit("--window-jobs needs --walk-forward")
+        from evaluation.research_cycle import ram_preflight
+
+        per_job = args.min_ram_gb if args.min_ram_gb is not None else _memory_profile(args.memory_profile).min_total_gb
+        verdict = ram_preflight("local", min_gb=per_job * args.window_jobs, profile=args.memory_profile)
+        if not verdict["ok"]:
+            raise SystemExit(f"--window-jobs {args.window_jobs}: {verdict['reason']} (per job {per_job:g} GB; --min-ram-gb overrides)")
     ensure_directories()
     config = load_project_config(args.config_path)
     LOGGER.info("Starting Aether Quant training pipeline.")
@@ -6300,7 +6366,7 @@ def main() -> int:
                 ]
         run_summary = _run_walk_forward(
             config, data_summary, step_days=step_days, mode=mode, resume_run_id=args.resume_run_id, memory_profile=args.memory_profile,
-            run_id_file=args.run_id_file,
+            run_id_file=args.run_id_file, compute=compute_options, window_jobs=args.window_jobs,
         )
         if run_summary["num_windows"] == 0:
             print("Walk-forward run produced no windows - common_window too short for the configured spans.")
@@ -6399,6 +6465,7 @@ def main() -> int:
             metrics_path=paths["training_metrics"],
             strategy_report_path=paths["strategy_report"],
             equity_curves_path=paths["equity_curves"],
+            compute=compute_options,
         )
         write_model_export(
             config,
@@ -6444,7 +6511,7 @@ def main() -> int:
 
     if args.experts_only:
         LOGGER.info("Training expert models.")
-        expert_training_result = train_expert_models(config, dataset, dataset_manifest)
+        expert_training_result = train_expert_models(config, dataset, dataset_manifest, compute=compute_options)
         write_visualization_state(
             config,
             inventory,
@@ -6464,10 +6531,10 @@ def main() -> int:
     dataset = compact_dataset_for_training(dataset)
     log_resident_memory("before baseline training")
     LOGGER.info("Training model.")
-    training_result = train_model(config, dataset)
+    training_result = train_model(config, dataset, compute=compute_options)
     log_resident_memory("after baseline training")
     LOGGER.info("Training expert models.")
-    expert_training_result = train_expert_models(config, dataset, dataset_manifest)
+    expert_training_result = train_expert_models(config, dataset, dataset_manifest, compute=compute_options)
     log_resident_memory("after expert training")
     write_model_export(
         config,

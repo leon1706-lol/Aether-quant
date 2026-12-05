@@ -1,0 +1,3 @@
+# The workstation's install (Windows, an NVIDIA GPU): the app, the dev tools and CUDA torch (scripts/lock_requirements.py --profile gpu)
+-r ../requirements.txt
+-r ../requirements-dev.txt

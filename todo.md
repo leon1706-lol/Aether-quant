@@ -4,7 +4,24 @@ The owner's live brief for what to do next; rewritten as objectives change (hist
 `development/Changelog.md` and `development/Problems.md`).
 
 -----
-# Current objective: none set (ask the owner)
+# Current objective: V6.7.3 — ready for the workstation (RTX 5080, 32 GB, Ryzen 9 9950X3D)
+
+**State (2026-12-04): built and tested on the 4 GB PC, uncommitted (the owner commits, messages `V6.7.3.N`).** Plan: `C:\Users\Blackhead\.claude\plans\for-the-next-phase-velvety-scott-of-41b675de-c298-4d51-848a-63149db0df73.md`. Entries #444-#450 in `development/Problems.md`; the Changelog's "Phase V6.7.3".
+- **Done:** the opt-in compute options on every trainer, the lab, sweeps and `aq cycle retrain` (`retraining/compute.py`), the `high` memory profile, the dataset cache, parallel windows, points and ablations, the trial-ledger lock, `aq test --workers`, `aq hardware show|verify|profile`, `aq bench train`, `aq migrate export|import|verify`, `scripts/new_pc_setup.ps1`, `requirements/lock/gpu.txt` (torch 2.15.0+cu132, Python 3.14) and the `python-newest` CI job, the rules and docs keyed on the machine class.
+- **Not done, needs the GPU:** the real CUDA proof. Everything GPU-side is tested with fakes and a CPU alias device; `aq hardware verify` on the new machine is the proof, and it closes #444, #445 and #446. Python 3.15 waits for `aether-vault` cp315 wheels (`ml/evaluation/v673/python_support.json`).
+
+## When the new PC arrives (the order is in `docs/getting-started/new-machine.md`)
+1. **Old PC:** commit, then `aq migrate export --dest <drive> --include-secrets` (the drive then holds secrets; wipe the folder after the import).
+2. **New PC:** NVIDIA driver (R595 or newer); `powershell -File scripts/new_pc_setup.ps1`, then `-InstallTools` (accept each license yourself; start Docker Desktop once); `[wsl2] memory=16GB` in `%USERPROFILE%\.wslconfig`.
+3. `scripts/new_pc_setup.ps1 -Project -RepoPath <path>` (or `-FromBundle <drive>\aq-transfer\repo.bundle`), then `aq migrate import --source <drive>\aq-transfer --repo <path> --yes` and `aq migrate verify --manifest <drive>\aq-transfer\manifest.json`.
+4. `aq doctor` (all ok), `aq hardware show`, **`aq hardware verify`**, `aq bench train --matrix --save`; optionally `aq hardware profile --set workstation`.
+5. `aq test --workers N` (N from `aq doctor`), `aq test --coverage --workers N`, `scripts/clean_checkout_test.ps1`.
+6. `aq backtest --dry-run`, then one real `aq backtest --no-publish`: does local Docker reproduce the pin (2026-11-28_21-15-09, Sharpe 0.653)?
+7. A real GPU run: `aq cycle retrain --host local --procedure stack --estimate --memory-profile high`, then a one-window walk-forward with `--device cuda --precision bf16 --memory-profile high`; its IC against the CPU g0008 numbers in the Changelog (equal at float precision; a large gap is a bug).
+8. Claude Code on the new machine: open the repo at its new path and check that the memory loaded (`MEMORY.md`). Then update this file: arrival done, the timings from `aq bench train`, the install size for the README, and the status of #444-#446.
+
+-----
+# Previous objective: V6.7.2 follow-up (waiting for the owner's commit)
 
 **2026-11-29: verified, waiting for the owner's commit V6.7.2.2.** Re-verification of the override: full coverage at 100% (58,281 statements), mkdocs strict, the clean checkout 7,878 passed (run with `HYPOTHESIS_PROFILE=light`: twice in a row a too_slow stall hit it on this PC, #420). CI of V6.7.2.1 (a7289b5, pushed) was red; fixed here (#440 the axiom check, #441 `aq queue add` on Python 3.11, #442 `aq ci logs`), and the real axiom check passes on this PC (337 theorems, 0 problems). `aq check` had run nothing from PowerShell (#443); fixed, it now passes every gate (1,075 tests, changed modules at 100%).
 
@@ -138,7 +155,10 @@ None of it can progress without an account. RUNBOOK "When the keys arrive" is th
 - **IB field test (#338).** Real combo routing and fills, IB's margin against `options_margin_sizing`, assignment notices, IB chain quotes for the detector, the strategy selector on real outcomes, the live items of `aq paper-readiness`.
 - **QuantConnect terms (to accept yourself).** Only if a candidate reaches the survivorship check; nothing is blocked now.
 
-# PC notes (not covered in AGENTS.md / `development/infrastructure.md`)
+# Machine notes (not covered in AGENTS.md / `development/infrastructure.md`)
+
+**On a workstation** (`aq hardware show` says so): run the suite, the coverage gate, the clean checkout and Lean locally; training takes the compute flags (`docs/guide/training-performance.md`); a Codespace only for what needs Linux. The notes below are for a **small machine** (the 4 GB dev PC until the new one arrives).
+
 - Close ChatGPT / WhatsApp / Google Drive before heavy work (the 4 GB PC thrashes otherwise). One heavy job at a time, downloads included. A tree-wide `grep -r` is slow here; search `git ls-files` instead.
 - The suite can only run on a Codespace; run `scripts/codespace_verify.ps1 -Start` on the final tree before a push (it found five failures the PC never showed). `aq verify --quick` is what fits the PC.
 - A stopped DinD Codespace loses its `/tmp`, including the Lean image (the first start rebuilds it, about 8 minutes). Lean runs on a temporary DinD Codespace, deleted after use; the training Codespace `aq-Training-Ground-Fixed` is kept stopped, and a push to it needs `-CodeOnly` once `ml/` holds results there.

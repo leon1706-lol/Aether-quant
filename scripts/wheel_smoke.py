@@ -37,7 +37,7 @@ SHIPPED_PACKAGES = (
     "lab",
 )
 SHIPPED_MODULES = (
-    "aq_cli", "aq_devtools", "aq_lab_cli", "aq_testtools", "generate_backtest_report", "generate_evaluation_report", "json_safety", "performance_probe", "risk_controls",
+    "aq_cli", "aq_devtools", "aq_lab_cli", "aq_machine", "aq_testtools", "generate_backtest_report", "generate_evaluation_report", "json_safety", "performance_probe", "risk_controls",
 )
 FIRST_PARTY = set(SHIPPED_PACKAGES) | set(SHIPPED_MODULES) | {"main", "train", "risk_controls"}
 

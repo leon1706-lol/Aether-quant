@@ -19,6 +19,7 @@ real, full recursive `pytest tests/` subprocess run instead, which is
 exactly the bug this comment exists to prevent from being reintroduced.
 """
 
+import argparse
 import json
 import sys
 from datetime import date
@@ -4426,3 +4427,31 @@ def test_verify_and_docs_sync_print_json(capsys):
     with patch.object(docs_facts, "sync_docs", return_value={"changed": ["README.md: x"], "unknown": []}), patch.object(docs_facts, "tracked_docs", return_value=[]):
         assert aq_cli.cmd_docs_sync(_args(["docs", "sync", "--check", "--json"])) == 1
     assert json.loads(capsys.readouterr().out)["changed"] == ["README.md: x"]
+
+
+def test_test_workers_flag_sets_the_xdist_worker_count_and_wins_over_parallel():
+    captured_mock = MagicMock(return_value=(0, "5 passed in 0.42s"))
+    parser = aq_cli.build_parser()
+    for argv in (["test", "--workers", "6"], ["test", "--parallel", "--workers", "6"]):
+        with patch("aq_cli._run_captured", captured_mock), patch("aq_cli._sync_doc_facts_best_effort"):
+            parser.parse_args(argv).func(parser.parse_args(argv))
+        cmd = captured_mock.call_args.args[0]
+        assert cmd[cmd.index("-n") + 1] == "6" and cmd.count("-n") == 1
+
+
+def test_test_workers_under_zero_is_a_usage_error(capsys):
+    parser = aq_cli.build_parser()
+    args = parser.parse_args(["test", "--workers", "0"])
+    assert args.func(args) == 2 and "--workers must be 1 or more" in capsys.readouterr().err
+
+
+def test_test_workers_reach_every_group_under_coverage(tmp_path, monkeypatch):
+    monkeypatch.setenv("COVERAGE_FILE", str(tmp_path / ".coverage"))
+    monkeypatch.setattr(aq_cli, "_SUBSYSTEM_TEST_FILES", {"risk": ["a.py"], "meta": ["b.py"]})
+    ran = []
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd: ran.append(cmd) or 0)
+    assert aq_cli._run_coverage(argparse.Namespace(changed=False, risk=False, meta=False, workers=4)) == 0
+    groups = [cmd for cmd in ran if "--cov-append" in cmd]
+    assert len(groups) == 2 and all(cmd[cmd.index("-n") + 1] == "4" for cmd in groups)
+    ran.clear()
+    assert aq_cli._run_coverage(argparse.Namespace(changed=False, risk=False, meta=False)) == 0 and all("-n" not in cmd for cmd in ran)

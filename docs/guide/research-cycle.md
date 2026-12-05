@@ -22,3 +22,7 @@ book = cycle.blend_generation_rows({"old": {"BTCUSD": 0.02}, "new": {"ETHUSD": 0
 | The forward record | `cycle.resolve_session`; the scheduled `forward-ledger.yml` workflow |
 
 The ledger rows are hash-chained, and the chain is checked before any figure is read.
+
+## On a GPU
+
+`aq cycle retrain --host local` takes the same compute flags as `aq train` (`--device cuda --precision bf16 --memory-profile high`) and `--jobs N` for parallel walk-forward windows; the run's metrics record how it was trained. A GPU retrain and a CPU retrain are judged by the same gates ([Training performance](training-performance.md)).

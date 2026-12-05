@@ -141,19 +141,27 @@ def model_outputs(output: Any, head: str) -> Any:
     return output
 
 
-def _inputs(x: np.ndarray, rows: np.ndarray, windows: np.ndarray | None):
-    from retraining.slicing import gather_windows
+def _inputs(x: Any, rows: np.ndarray, windows: Any):
+    """A batch's inputs. `x` (and `windows`) are numpy arrays, or torch tensors already on the device (resident data)."""
+    from retraining.slicing import gather_windows, gather_windows_torch
 
     torch = require_torch()
+    if isinstance(x, torch.Tensor):
+        picked = torch.as_tensor(rows, device=x.device)
+        return x[picked] if windows is None else gather_windows_torch(x, windows[picked])
     if windows is None:
         return torch.from_numpy(np.ascontiguousarray(x[rows]))
     return torch.from_numpy(gather_windows(x, windows[rows]))
 
 
 def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.ndarray, folds_fit: np.ndarray, folds_stop: np.ndarray, *, spec: Mapping[str, Any],
-              seed: int, head: str, windows: np.ndarray | None, log: Callable[[str], None] = progress, checkpoint: Path | None = None) -> tuple[Any, list[dict[str, Any]]]:
+              seed: int, head: str, windows: np.ndarray | None, log: Callable[[str], None] = progress, checkpoint: Path | None = None,
+              compute: Any = None, report: dict[str, Any] | None = None) -> tuple[Any, list[dict[str, Any]]]:
     """Train `module.build(...)` on the fit rows with whole-date batches and the chosen ranking loss; keep the epoch with the best
-    smoothed validation rank IC. Returns (model, history)."""
+    smoothed validation rank IC. Returns (model, history), the model on the CPU.
+
+    `compute` (retraining.compute.ComputeOptions) opts into a device, mixed precision, torch.compile and resident data; without it the
+    spec's train.device decides (cpu by default). `report`, when given, receives the run's compute record."""
     torch = require_torch()
     from lab.losses import compute_cross_sectional_ranking_loss
     from lab.training_utils import (
@@ -165,19 +173,29 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
         build_optimizer,
         is_new_best_epoch,
         optimizer_step,
-        select_device,
         set_seed,
         smoothed_metric,
     )
+    from retraining import compute as compute_lib
+    from retraining.slicing import PROFILES
 
     train, model_spec = spec["train"], spec["model"]
     set_seed(seed)
-    device = select_device(train["device"])
+    opts = compute if compute is not None else compute_lib.ComputeOptions(device=train["device"], source="default" if train["device"] == "cpu" else "spec")
+    opts = compute_lib.with_profile(opts, PROFILES[train["memory_profile"]])
+    device = compute_lib.apply_compute(opts)
     hparams = {key: value for key, value in model_spec.items() if key not in {"template", "name"}}
     model = module.build(x.shape[1], [head], **hparams).to(device)
     optimizer = build_optimizer(model, {"optimizer": train["optimizer"], "learning_rate": train["lr"], "weight_decay": train["weight_decay"]})
     scheduler = build_lr_scheduler(optimizer, {"lr_schedule": train["lr_schedule"]}, train["epochs"])
     fit_rows, stop_rows = np.flatnonzero(folds_fit & np.isfinite(y)), np.flatnonzero(folds_stop & np.isfinite(y))
+    x_in, windows_in = x, windows
+    if opts.resident and device != "cpu":
+        x_in = torch.from_numpy(np.ascontiguousarray(x)).to(device)
+        windows_in = None if windows is None else torch.from_numpy(windows).to(device)
+    amp = compute_lib.Amp(opts, device, optimizer)
+    sample = (_inputs(x_in, fit_rows[:8], windows_in).to(device),) if opts.compile != "off" else ()
+    forward_module, compile_status = compute_lib.maybe_compile(model, opts, sample_inputs=sample)
     loss_config = {"objective": train["loss"], "temperature": train["temperature"]}
     history: list[dict] = []
     best_state, best_epoch, best_smoothed = None, -1, None
@@ -185,7 +203,7 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
     # V6.7.2: train.swa = "around_best" averages the epochs within swa_half_width of the best one (kept only if no worse on validation)
     window = EpochStateWindow(train["swa_half_width"]) if train["swa"] == "around_best" else None
     if checkpoint is not None and checkpoint.exists():
-        saved = torch.load(checkpoint, weights_only=False)
+        saved = compute_lib.load_checkpoint(checkpoint)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         history, best_state, best_epoch, start_epoch = saved["history"], saved["best_state"], saved["best_epoch"], saved["epoch"] + 1
@@ -194,7 +212,7 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
             window = EpochStateWindow.from_state(saved.get("swa_window"), train["swa_half_width"])
 
     def batch_loss(rows: np.ndarray, group_ids: Any) -> Any:
-        prediction = model_outputs(model(_inputs(x, rows, windows).to(device)), head)
+        prediction = model_outputs(amp.forward(forward_module, _inputs(x_in, rows, windows_in).to(device)), head)
         loss = compute_cross_sectional_ranking_loss(prediction, torch.from_numpy(y[rows].astype(np.float32)).to(device), group_ids, loss_config)
         extra = auxiliary_loss(model)
         return loss if extra is None else loss + extra
@@ -205,10 +223,10 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
         for batch in batches:
             rows = fit_rows[batch]
             group_ids = torch.from_numpy(build_date_group_ids(dates[rows]).astype(np.int64)).to(device)
-            losses.append(float(optimizer_step(optimizer, lambda rows=rows, group_ids=group_ids: batch_loss(rows, group_ids))))
+            losses.append(float(optimizer_step(optimizer, lambda rows=rows, group_ids=group_ids: batch_loss(rows, group_ids), amp)))
         if scheduler is not None:
             scheduler.step()
-        ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"] if len(stop_rows) else None
+        ic = rank_ic_from_arrays(predict_torch(model, x_in, stop_rows, windows_in, head), y[stop_rows], dates[stop_rows])["mean_ic"] if len(stop_rows) else None
         history.append({"epoch": epoch, "train_loss": float(np.mean(losses)) if losses else None, "validation_rank_ic": ic})
         smoothed = smoothed_metric(history, "validation_rank_ic", train["early_stop_smoothing_epochs"])
         history[-1]["smoothed"] = smoothed
@@ -230,13 +248,18 @@ def fit_torch(module: types.ModuleType, x: np.ndarray, y: np.ndarray, dates: np.
     if window is not None and len(stop_rows):
         averaged, epochs = window.average()
         if averaged is not None and len(epochs) > 1:
-            best_ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"]
+            best_ic = rank_ic_from_arrays(predict_torch(model, x_in, stop_rows, windows_in, head), y[stop_rows], dates[stop_rows])["mean_ic"]
             model.load_state_dict(averaged)
-            averaged_ic = rank_ic_from_arrays(predict_torch(model, x, stop_rows, windows, head), y[stop_rows], dates[stop_rows])["mean_ic"]
+            averaged_ic = rank_ic_from_arrays(predict_torch(model, x_in, stop_rows, windows_in, head), y[stop_rows], dates[stop_rows])["mean_ic"]
             kept = averaged_ic >= best_ic
             if not kept:
                 model.load_state_dict(best_state)
             log(f"  swa around the best epoch ({len(epochs)} epochs): validation rank IC {averaged_ic:+.4f} against {best_ic:+.4f}, " + ("kept" if kept else "not kept"))
+    if device != "cpu":  # trained on the device, scored and saved on the CPU
+        model = model.cpu()
+    record = compute_lib.compute_record(opts, device, compile_status=compile_status)
+    if report is not None and record is not None:
+        report["compute"] = record
     return model, history
 
 
@@ -283,6 +306,16 @@ def spread_sharpe(scores: pd.Series, frame: pd.DataFrame, *, quantile: float = 0
     return float(series.mean() / series.std(ddof=1) * np.sqrt(365.0 if weekends else 252.0)), int(len(series))
 
 
+def train_point(lab_dir: Path | str, model_name: str, overrides: Mapping[str, Any] | None = None, *, seeds: Sequence[int] | None = None, project_ledger: Path | str | None = None,
+                compute: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """One sweep point or ablation as a plain-data call, for a worker process (`retraining.parallel.run_ordered`): `train_run` with its
+    paths and compute options as picklable values. `compute` is `ComputeOptions.as_dict()`."""
+    from retraining.compute import ComputeOptions
+
+    return train_run(Path(lab_dir), model_name, overrides=overrides, seeds=seeds, project_ledger=Path(project_ledger) if project_ledger else None,
+                     compute=ComputeOptions(**compute) if compute else None)
+
+
 def ledger_count(lab_dir: Path, project_ledger: Path | None = None) -> int:
     """N: every candidate trial in the lab's ledger (and the project's, when the run is filed there)."""
     from evaluation.trial_ledger import candidate_ids, read_ledger
@@ -296,8 +329,9 @@ def ledger_count(lab_dir: Path, project_ledger: Path | None = None) -> int:
 
 def train_run(lab_dir: Path, model_name: str, *, overrides: Mapping[str, Any] | None = None, seeds: Sequence[int] | None = None, folds: str = "split",
               resume: str | None = None, dry_run: bool = False, project_ledger: Path | None = None, project_config: Path | None = None,
-              log: Callable[[str], None] = progress) -> dict[str, Any]:
-    """Train one lab model for each seed and record the run; returns its run.json record."""
+              log: Callable[[str], None] = progress, compute: Any = None) -> dict[str, Any]:
+    """Train one lab model for each seed and record the run; returns its run.json record. `compute` (retraining.compute.ComputeOptions)
+    opts the neural templates into a device, mixed precision, torch.compile and resident data; the run record then carries a `compute` block."""
     from retraining import run_resume
 
     model_dir = lab_dir / "models" / model_name
@@ -347,6 +381,7 @@ def train_run(lab_dir: Path, model_name: str, *, overrides: Mapping[str, Any] | 
     done = set(run_resume.done_steps(run_dir))
     seed_scores: dict[int, np.ndarray] = {}
     fold_metrics: list[dict] = []
+    report: dict[str, Any] = {}
     for seed in spec["train"]["seeds"]:
         step = f"seed_{seed}"
         scores_path = run_dir / f"scores_seed_{seed}.npy"
@@ -365,7 +400,7 @@ def train_run(lab_dir: Path, model_name: str, *, overrides: Mapping[str, Any] | 
             else:
                 torch = require_torch()
                 model, history = fit_torch(module, x, y, dates, fold["fit"], fold["stop"], spec=spec, seed=seed, head=head, windows=windows, log=log,
-                                           checkpoint=run_dir / f"checkpoint_{fold['name']}_seed_{seed}.pt")
+                                           checkpoint=run_dir / f"checkpoint_{fold['name']}_seed_{seed}.pt", compute=compute, report=report)
                 rows = np.flatnonzero(fold["score"])
                 scores[rows] = predict_torch(model, x, rows, windows, head)
                 torch.save(model.state_dict(), run_dir / f"model_{fold['name']}_seed_{seed}.pt")
@@ -397,6 +432,7 @@ def train_run(lab_dir: Path, model_name: str, *, overrides: Mapping[str, Any] | 
         "status": "finished", "metrics": metrics, "trials_n": ledger_count(lab_dir, project_ledger), "duration_s": round(time.time() - started, 1),
         "pins": pins, "environment": {"python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__,
                                       "torch": sys.modules["torch"].__version__ if "torch" in sys.modules else None},
+        **({"compute": report["compute"]} if "compute" in report else {}),
     })
     run_resume.mark_done(run_dir, "report", None)
     run_resume.update_record(run_dir, finished=True)

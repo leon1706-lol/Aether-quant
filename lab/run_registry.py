@@ -20,7 +20,8 @@ dataset = "data/dataset.csv"   # aq dataset build --prices closes.csv --out data
 
 [train]
 seeds = [7]
-memory_profile = "standard"    # low: a 4 GB machine
+memory_profile = "standard"    # low: a 4 GB machine; high: a workstation (data resident on the device)
+device = "cpu"                 # cuda or auto on a GPU machine (or aq lab train --device)
 """
 
 

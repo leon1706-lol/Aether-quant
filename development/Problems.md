@@ -2,7 +2,7 @@
 
 Every bug and infrastructure issue found in this codebase, oldest first, with how it was fixed or why it stayed open. Numbers never change, because code and docs cite them; #73-76 don't exist, #88's first entry is #88a, and #112 appears twice (the second is marked).
 
-**Entries:** <!--fact:problems.total-->440<!--/fact--> up to #<!--fact:problems.last-->443<!--/fact-->: <!--fact:problems.fixed-->401<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->18<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->22<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
+**Entries:** <!--fact:problems.total-->447<!--/fact--> up to #<!--fact:problems.last-->450<!--/fact-->: <!--fact:problems.fixed-->405<!--/fact--> 🟢 `fixed` (changed and verified), <!--fact:problems.partial-->21<!--/fact--> 🟡 `partial` (shipped, verification pending), <!--fact:problems.closed-->22<!--/fact--> 🔴 `closed` (no code fix: declined, moot or superseded). Severity runs from 1 (cosmetic) to 10 (data loss or safety). Full text of older entries: [`backups/`](backups/README.md).
 
 **Open now** (each needs a broker key, a forward record, a Codespace or the laptop):
 
@@ -2708,3 +2708,66 @@ Retrained on P2 (`v672_research.py experts`), the experts change little: bullish
 **Fix:** the hook runs in Git for Windows' own `bin/sh.exe` above `git.exe`, else an `sh` or `bash` on PATH that is not System32's, and gets a forward-slash path. The driver's own test now runs it as a script, so the changed-modules gate covers its `__main__` line too.
 
 **Verification:** `tests/test_aq_devtools.py` (Git's sh, the WSL launcher refused); `aq check` from cmd ran every gate (1,075 tests, the changed modules at 100%).
+
+### 444. `train.py` picked CUDA on its own while the stack trainers hardcoded the CPU (V6.7.3)
+🟡 `partial` · 6/10
+
+**Problem:** the baseline (`train_model`) and the experts (`train_expert_models`) used a GPU whenever torch saw one, with no flag; `train_multitask.py`, `train_sequence.py` and `train_gating.py` always used the CPU. On a machine with CUDA torch a plain `aq train` would have changed device without anyone asking.
+
+**Fix:** every trainer resolves its device through `retraining/compute.py` (`--device cpu|cuda|auto`, default cpu); `train_model` and `train_expert_models` take `compute=`, and the trained model returns to the CPU before it is saved.
+
+**Verification:** `tests/test_train_compute.py` (the golden hashes of every trainer are unchanged with no flag, a CUDA-reporting torch moves nothing without `--device`, `--device cuda` without a GPU stops with one line). Stays partial until `aq hardware verify` passes on a GPU.
+
+### 445. A checkpoint saved on a GPU could not be loaded on the CPU (V6.7.3)
+🟡 `partial` · 5/10
+
+**Problem:** `torch.load` ran without `map_location` in `lab/trainer.py`, `lab/explain.py`, `lab/model_export.py` and `train_sequence.py`, so a GPU checkpoint failed to load where no GPU exists (a resume on the CPU, an export, an explanation).
+
+**Fix:** every load goes through `compute.load_checkpoint` or `map_location="cpu"`; a resumed run may continue on another device.
+
+**Verification:** `tests/test_compute.py`, `tests/test_explain.py`, `tests/test_train_compute.py`; `aq hardware verify` saves on the GPU and loads on the CPU, so it stays partial until it passes on one.
+
+### 446. The sequence trainer's checkpoint kept no CUDA random state (V6.7.3)
+🟡 `partial` · 4/10
+
+**Problem:** `rng_state` saved the CPU, numpy and Python generators only, so a GPU run resumed after a stop drew different dropout masks and batches than the run it continued.
+
+**Fix:** a GPU run adds its CUDA generators under `cuda_rng` (an old checkpoint without the key still loads); the CPU path writes the same checkpoint as before.
+
+**Verification:** `tests/test_train_compute.py` restores a fake CUDA state; the real GPU resume is part of the arrival checklist.
+
+### 447. The lab ignored `train.memory_profile` and did not validate `train.device` (V6.7.3)
+🟢 `fixed` · 3/10
+
+**Problem:** a model's `config.toml` accepted any `train.device`, and `train.memory_profile` was read by nothing in the lab's own trainer.
+
+**Fix:** `lab/spec.py` rejects a device other than cpu, cuda or auto and accepts the `high` profile, the lab's default device is `cpu` (an owner decision: `auto` would have moved a lab run to a GPU unasked), and `lab/trainer.py` applies the profile (`high` keeps the data resident and uses the cache, `low` refuses them).
+
+**Verification:** `tests/test_spec.py`, `tests/test_trainer.py`.
+
+### 448. `aq test --parallel` is `-n auto`, one torch-importing worker per thread (V6.7.3)
+🟢 `fixed` · 5/10
+
+**Problem:** on a 32-thread machine `-n auto` starts 32 workers that each import torch, about 1.5 GB apiece, more than the machine's RAM.
+
+**Fix:** `aq test --workers N` runs exactly N workers (also under `--coverage`), and `aq doctor` prints a safe N (one per core, about 1.5 GB of RAM each). `--parallel` keeps its meaning.
+
+**Verification:** `tests/test_aq_cli.py` (the argv, the coverage path, `--workers 0` is exit 2), `tests/test_aq_machine.py` (the recommended N).
+
+### 449. Parallel sweeps appended to the trial ledger without a lock (V6.7.3)
+🟢 `fixed` · 5/10
+
+**Problem:** `append_trial` opened the JSONL file and wrote a line with no lock, so two processes of a parallel sweep could interleave a line and corrupt the ledger N is counted from.
+
+**Fix:** the append runs inside `retraining/file_lock.exclusive_lock` (`msvcrt.locking` on Windows, `fcntl.flock` elsewhere, lock files in the temp folder); a single process writes the same bytes as before.
+
+**Verification:** `tests/test_file_lock.py` and `tests/test_trial_ledger.py` (several processes append in a loop and every line parses).
+
+### 450. The rules and docs assumed a 4 GB PC (V6.7.3)
+🟢 `fixed` · 2/10
+
+**Problem:** AGENTS.md, RUNBOOK, todo.md and the docs told every agent to train with the low profile, avoid `--parallel`, and send Lean and verification to Codespaces, which is wrong for a workstation.
+
+**Fix:** the rules are keyed on the class `aq hardware show` and `aq doctor` report (small, standard, workstation); `development/infrastructure.md` has a Workstation section, and `docs/getting-started/new-machine.md` the order of a move.
+
+**Verification:** `tests/test_cli_help_surface.py` (every AGENTS.md command parses), `tests/test_docs_facts.py`.

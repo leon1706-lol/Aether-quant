@@ -10,6 +10,7 @@ Tools run by hand, outside the runtime and the `aq` CLI. Most Lean-reading work 
 |---|---|
 | `clean_checkout_test.ps1`, `codespace_clean_checkout_test.sh` | CI's pytest with no gitignored files |
 | `codespace_verify.ps1`, `codespace_verify.sh` | Every CI job on a Codespace |
+| `new_pc_setup.ps1` | A new Windows machine (V6.7.3): `-Check` reports the tools, driver and WSL2; `-InstallTools` installs them with winget (you accept each license); `-Project` builds `.venv` from the hash-locked GPU set |
 | `wheel_smoke.py` | Imports every shipped module from an installed wheel, and runs each `aq <command> --help` |
 | `test_badge.py`, `coverage_badge.py` | The README's test and coverage badges, from CI's JUnit and coverage reports (pages.yml publishes them) |
 | `readme_freshness.py` | Every Backtest Statistics block with its date and run; fails on a stale one |

@@ -202,7 +202,7 @@ aq pipeline list [-h] [--config CONFIG] [--run-id RUN_ID] [--runs-dir RUNS_DIR] 
 Run the training pipeline (wraps python train.py)
 
 ```text
-aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --gating-only | --multitask-only | --sequence-only | --topology-only | --strategy-selector-only | --rl-sizing-only | --walk-forward] [--step-days STEP_DAYS] [--mode {rolling,expanding}] [--include-multitask] [--include-sequence] [--resume-run-id RESUME_RUN_ID] [--metrics METRICS] [--seed SEED] [--ranking-objective {mse,soft_spearman,listnet,ic_pearson,ls_sharpe,class_balanced,cost_aware}] [--memory-profile {standard,low}] [--resume [RUN_ID]] [--list-runs] [--dry-run] [--json] [--queue NAME]
+aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --gating-only | --multitask-only | --sequence-only | --topology-only | --strategy-selector-only | --rl-sizing-only | --walk-forward] [--step-days STEP_DAYS] [--mode {rolling,expanding}] [--include-multitask] [--include-sequence] [--resume-run-id RESUME_RUN_ID] [--metrics METRICS] [--seed SEED] [--ranking-objective {mse,soft_spearman,listnet,ic_pearson,ls_sharpe,class_balanced,cost_aware}] [--memory-profile {standard,low,high}] [--window-jobs N] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--resume [RUN_ID]] [--list-runs] [--dry-run] [--json] [--queue NAME]
 ```
 
 | Flag | Meaning |
@@ -226,7 +226,19 @@ aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --g
 | `--metrics` | Comma-separated tracked-metric names to restrict walk-forward tracking to for this run (only with --walk-forward). |
 | `--seed` | Override config.json's seed (only with --multitask-only/--sequence-only) |
 | `--ranking-objective` | Override config.json's ranking_loss.objective for this run only (only with --multitask-only/--sequence-only) |
-| `--memory-profile` | low: train on a small machine (4 GB), slower: float32 reads, lazy sequence windows, a per-epoch checkpoint (passed to every trainer) |
+| `--memory-profile` | low: train on a small machine (4 GB), slower: float32 reads, lazy sequence windows, a per-epoch checkpoint; high: a workstation, data resident on the device and a dataset cache (passed to every trainer) |
+| `--window-jobs` | With --walk-forward: run up to N windows' trainers at once (needs RAM for N jobs; the summary equals the sequential run's) |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
 | `--resume` | Continue a stopped `aq train` run with its own settings (the newest unfinished one, or RUN_ID): finished steps are skipped, a walk-forward continues its windows (a window reuses its dataset and baseline when they were written completely), the sequence trainer continues from its checkpoint |
 | `--list-runs` | List the `aq train` and `aq cycle retrain` runs with their finished steps, and stop |
 | `--dry-run` | Print the mode and settings it would run with, and stop |
@@ -238,7 +250,7 @@ aq train [-h] [--dataset-only | --init-only | --experts-only | --candidate | --g
 Run the test suite (wraps pytest tests/), or a testing tool: new, where, slowest, clean-checkout, mutation, fuzz
 
 ```text
-aq test [-h] [-k EXPR] [--lf] [--impacted] [--watch] [--repeat N] [--light-hypothesis] [--list-groups] [--group GROUP] [--top TOP] [--target TARGET] [--seconds SECONDS] [--json] [--dry-run] [--lean] [--parallel] [--coverage] [--changed] [--ruff] [--cli] [--lab] [--audit] [--risk] [--portfolio] [--features] [--data-pipeline] [--webui] [--ml] [--retraining] [--notifications] [--storage] [--live] [--evaluation] [--formal] [--meta] [--scripts] [paths ...]
+aq test [-h] [-k EXPR] [--lf] [--impacted] [--watch] [--repeat N] [--light-hypothesis] [--list-groups] [--group GROUP] [--top TOP] [--target TARGET] [--seconds SECONDS] [--json] [--dry-run] [--lean] [--parallel] [--workers N] [--coverage] [--changed] [--ruff] [--cli] [--lab] [--audit] [--risk] [--portfolio] [--features] [--data-pipeline] [--webui] [--ml] [--retraining] [--notifications] [--storage] [--live] [--evaluation] [--formal] [--meta] [--scripts] [paths ...]
 ```
 
 | Flag | Meaning |
@@ -258,7 +270,8 @@ aq test [-h] [-k EXPR] [--lf] [--impacted] [--watch] [--repeat N] [--light-hypot
 | `--json` | With where, slowest, --repeat or --list-groups: print JSON |
 | `--dry-run` | Print the pytest command (or, with new, the files) and stop |
 | `--lean`, `--full` | Include the real `lean backtest .` integration test (tests/test_lean_backtest_ml_coverage.py, over an hour wall-clock) - excluded by default; --full is the same flag |
-| `--parallel` | Run via pytest-xdist (-n auto) - off by default, multiple workers importing torch risk OOM on memory-constrained machines |
+| `--parallel` | Run via pytest-xdist (-n auto: a worker per logical core, each importing torch) - off by default; on a many-core machine --workers is safer |
+| `--workers` | Run via pytest-xdist with N workers (each imports torch, about 1.5 GB: `aq doctor` prints a safe N), also under --coverage |
 | `--coverage` | Every registered group (or the --&lt;subsystem&gt; groups given) in turn under coverage, appending, then the combined report of every tracked module; fails under pyproject's fail_under (100). One process at a time, for a small PC. |
 | `--changed` | With --coverage, the fast gate before a commit: the tests that name each changed module (vs HEAD, new files included) run under coverage and every changed file must reach 100%; a fresh full coverage.json that already shows them covered passes at once. AGENTS.md 'Coverage: 100% after every commit'. |
 | `--ruff` | Run `ruff check .` BEFORE pytest - a lint failure fails fast without paying the full suite's wall-clock first (mirrors ci.yml's python-lint job). |
@@ -440,7 +453,7 @@ aq cycle decide [-h] --generation GENERATION --weights WEIGHTS --ledger-file LED
 Retrain on this machine or the training Codespace, resumable (RAM preflight; --smoke proves the plumbing anywhere)
 
 ```text
-aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smoke] [--dry-run] [--if-due] [--memory-profile {standard,low}] [--min-ram-gb MIN_RAM_GB] [--score-end SCORE_END] [--estimate] [--resume [RUN_ID]] [--list-runs] [--queue NAME] [--run-id RUN_ID] [--config-overlay PATH] [--verify RUN_ID]
+aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smoke] [--dry-run] [--if-due] [--memory-profile {standard,low,high}] [--min-ram-gb MIN_RAM_GB] [--score-end SCORE_END] [--estimate] [--resume [RUN_ID]] [--list-runs] [--queue NAME] [--run-id RUN_ID] [--config-overlay PATH] [--verify RUN_ID] [--jobs N] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache]
 ```
 
 | Flag | Meaning |
@@ -450,8 +463,8 @@ aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smok
 | `--smoke` | Every stage on a tiny synthetic panel |
 | `--dry-run` | Print the stages and the preflight, and stop |
 | `--if-due` | Do nothing unless `aq cycle status` says a retrain is due |
-| `--memory-profile` | low: train the stack on a 4 GB machine (lazy sequence windows, chunked float32 reads, per-epoch checkpoints); slower |
-| `--min-ram-gb` | Override the profile's minimum RAM (standard 14, low 3.5) |
+| `--memory-profile` | low: train the stack on a 4 GB machine (lazy sequence windows, chunked float32 reads, per-epoch checkpoints); slower. high: a workstation (resident data, dataset cache) |
+| `--min-ram-gb` | Override the profile's minimum RAM (standard 14, low 3.5, high 16) |
 | `--score-end` | A stack run: the last date of the walk-forward scores |
 | `--estimate` | Print each memory profile's estimated peak for the active dataset, and stop |
 | `--resume` | Continue a stopped retrain with its own settings (the newest unfinished one, or RUN_ID): finished stages are skipped, the walk-forward and the sequence trainer continue where they stopped |
@@ -460,6 +473,18 @@ aq cycle retrain [-h] [--host {local,codespace}] [--procedure PROCEDURE] [--smok
 | `--run-id` | Name the run (its folder is ml/cycle/retrain_&lt;RUN_ID&gt;); a new id by default |
 | `--config-overlay` | A stack run: a JSON merge patch on config.json; every trainer and the walk-forward train the merged config |
 | `--verify` | List the walk-forward windows of a stack run with a failed or missing trainer, and stop (exit 1 if any) |
+| `--jobs` | A stack run: train up to N walk-forward windows at once (needs RAM for N jobs; --estimate prints the total) |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
 
 #### `aq cycle promote`
 
@@ -2023,7 +2048,7 @@ aq notebooks run [-h] [--out OUT] name
 Hot-path latency of the numpy forward pass, against a baseline saved for this machine
 
 ```text
-aq bench [-h] {run,baseline,compare} ...
+aq bench [-h] {run,baseline,compare,train} ...
 ```
 
 #### `aq bench run`
@@ -2065,6 +2090,34 @@ aq bench compare [-h] [--iterations ITERATIONS] [--json] [--threshold THRESHOLD]
 | `--iterations` | Symbol-bars to time (default 2000) |
 | `--json` | Print JSON instead of text |
 | `--threshold` | Allowed p95 slowdown as a fraction (default 0.2) |
+
+#### `aq bench train`
+
+Training speed of the production networks on synthetic data under each compute option, with the IC they reach
+
+```text
+aq bench train [-h] [--model {multitask,sequence}] [--rows ROWS] [--epochs EPOCHS] [--matrix] [--save] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--model` | Which network to train (default multitask) |
+| `--rows` | Synthetic rows (default 20000) |
+| `--epochs` | Timed epochs after one warm-up epoch (default 2) |
+| `--matrix` | Run the standard set: CPU default, all cores, bf16, and with a GPU its fp32, tf32, bf16, resident, compiled |
+| `--save` | Write the result to ~/.aq/bench/&lt;host&gt;-train.json |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
+| `--json` | Print JSON instead of text |
 
 ### `aq data`
 
@@ -2439,7 +2492,7 @@ aq lab new [-h] [--lab LAB] --template {mlp,multitask,tcn,linear,moe} [--force] 
 Train a model per seed; record the run, its out-of-sample scores, weights, pins and one ledger trial per seed
 
 ```text
-aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KEY=VALUE] [--resume [RUN_ID]] [--engine {lab,production}] [--production-kind {multitask,tcn}] [--production-config PATH] [--queue NAME] [--production-dataset PATH] [--objective OBJECTIVE] [--memory-profile {standard,low}] [--project-ledger] [--dry-run] [--json] model
+aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KEY=VALUE] [--resume [RUN_ID]] [--engine {lab,production}] [--production-kind {multitask,tcn}] [--production-config PATH] [--queue NAME] [--production-dataset PATH] [--objective OBJECTIVE] [--memory-profile {standard,low,high}] [--project-ledger] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--dry-run] [--json] model
 ```
 
 | Flag | Meaning |
@@ -2458,6 +2511,17 @@ aq lab train [-h] [--lab LAB] [--seeds SEEDS] [--folds {split,annual}] [--set KE
 | `--objective` | With --engine production: the ranking objective |
 | `--memory-profile` | With --engine production: the trainer's profile |
 | `--project-ledger` | Also count the trials in the project's ledger and seal the project's holdout window |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
 | `--dry-run` | Print what would happen, change nothing |
 | `--json` | Print JSON instead of text |
 
@@ -2543,7 +2607,7 @@ aq lab card [-h] [--lab LAB] [--out OUT] run
 Train every grid point (each a counted trial, failures too), resumable, then the sweep's PBO
 
 ```text
-aq lab sweep [-h] [--lab LAB] --grid GRID [--random K] [--seed SEED] [--max-trials MAX_TRIALS] [--project-ledger] [--json] model
+aq lab sweep [-h] [--lab LAB] --grid GRID [--random K] [--seed SEED] [--max-trials MAX_TRIALS] [--project-ledger] [--jobs N] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--json] model
 ```
 
 | Flag | Meaning |
@@ -2555,6 +2619,18 @@ aq lab sweep [-h] [--lab LAB] --grid GRID [--random K] [--seed SEED] [--max-tria
 | `--seed` | The draw's seed (default 7) |
 | `--max-trials` | Refuse a sweep that would push N past this |
 | `--project-ledger` | Also count the trials in the project's ledger |
+| `--jobs` | Train up to N points at once on worker processes (the result equals the sequential sweep's) |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
 | `--json` | Print JSON instead of text |
 
 #### `aq lab explain`
@@ -2576,7 +2652,7 @@ aq lab explain [-h] [--lab LAB] [--json] run
 Retrain without each feature group; the IC each group carries
 
 ```text
-aq lab ablate [-h] [--lab LAB] [--project-ledger] [--json] run
+aq lab ablate [-h] [--lab LAB] [--project-ledger] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--jobs N] [--json] run
 ```
 
 | Flag | Meaning |
@@ -2584,6 +2660,18 @@ aq lab ablate [-h] [--lab LAB] [--project-ledger] [--json] run
 | `--lab` | The lab folder (default: the nearest lab.toml above here) |
 | `run` |  |
 | `--project-ledger` | Also count the trials in the project's ledger |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
+| `--jobs` | Retrain up to N groups at once on worker processes |
 | `--json` | Print JSON instead of text |
 
 #### `aq lab seeds`
@@ -2591,7 +2679,7 @@ aq lab ablate [-h] [--lab LAB] [--project-ledger] [--json] run
 Retrain with N seeds; IC mean, spread and range (flags an unstable model)
 
 ```text
-aq lab seeds [-h] [--lab LAB] [--seeds SEEDS] [--project-ledger] [--json] run
+aq lab seeds [-h] [--lab LAB] [--seeds SEEDS] [--project-ledger] [--device {cpu,cuda,auto}] [--precision {fp32,tf32,bf16,fp16}] [--threads N] [--interop-threads N] [--workers N] [--pin-memory] [--compile [MODE]] [--cudnn-benchmark] [--deterministic] [--resident-data] [--dataset-cache] [--json] run
 ```
 
 | Flag | Meaning |
@@ -2600,6 +2688,17 @@ aq lab seeds [-h] [--lab LAB] [--seeds SEEDS] [--project-ledger] [--json] run
 | `run` |  |
 | `--seeds` | How many seeds (default 5) |
 | `--project-ledger` | Also count the trials in the project's ledger |
+| `--device` | cpu (default), cuda, or auto (cuda when torch sees one) |
+| `--precision` | fp32 (default), tf32, bf16 or fp16 (fp16 and tf32 need cuda) |
+| `--threads` | CPU threads for torch and BLAS (default: torch's own) |
+| `--interop-threads` | torch inter-op threads |
+| `--workers` | DataLoader worker processes (random batches only) |
+| `--pin-memory` | pin loader batches in page-locked memory (cuda only) |
+| `--compile` | torch.compile the training forward pass (falls back to eager, with a warning, where Triton is missing) |
+| `--cudnn-benchmark` | let cuDNN time its kernels (cuda only) |
+| `--deterministic` | deterministic algorithms where torch has them (slower) |
+| `--resident-data` | keep the training tensors on the device for the whole run |
+| `--dataset-cache` | read the dataset from a parquet cache next to ml/ (built on first use) |
 | `--json` | Print JSON instead of text |
 
 #### `aq lab export`
@@ -2925,5 +3024,112 @@ aq health [-h] [--history] [--json]
 | Flag | Meaning |
 |---|---|
 | `--history` | Append today's row to development/health_history.jsonl and show the change |
+| `--json` | Print JSON instead of text |
+
+### `aq hardware`
+
+What this machine trains with: show it, prove it works (the GPU arrival check), set its default compute profile
+
+```text
+aq hardware [-h] {show,verify,profile} ...
+```
+
+#### `aq hardware show`
+
+CPU, RAM, GPU, torch's CUDA build, Docker and the compute profile, with a hint per gap
+
+```text
+aq hardware show [-h] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--json` | Print JSON instead of text |
+
+#### `aq hardware verify`
+
+The arrival proof: CUDA, arch list, matmul, bf16 step, a training run per device, torch.compile, a checkpoint from GPU to CPU (exit 1 on a failure)
+
+```text
+aq hardware verify [-h] [--cpu-only] [--quick] [--out FILE] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--cpu-only` | Skip the GPU checks and run the rest on the CPU (proves the plumbing anywhere) |
+| `--quick` | A smaller synthetic training run |
+| `--out` | Write the report here (default: ~/.aq/hardware/&lt;host&gt;-verify.json) |
+| `--json` | Print JSON instead of text |
+
+#### `aq hardware profile`
+
+Show, write or clear ~/.aq/compute.json: the compute options every training uses unless a flag says otherwise
+
+```text
+aq hardware profile [-h] [--set {workstation,default}] [--clear] [--yes] [--dry-run] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--set` | workstation: cuda, bf16, resident data, cuDNN benchmark, dataset cache; default: remove the file |
+| `--clear` | Delete the profile file |
+| `--yes` | Confirm without a prompt (needed without a terminal) |
+| `--dry-run` | Print what would happen, change nothing |
+| `--json` | Print JSON instead of text |
+
+### `aq migrate`
+
+Move a project's untracked state to another machine: data, the vault, ~/.aq and Claude Code's memory, with sha256 checks
+
+```text
+aq migrate [-h] {export,import,verify} ...
+```
+
+#### `aq migrate export`
+
+Copy every gitignored file, the vault, ~/.aq and Claude Code's memory to DEST/aq-transfer with a manifest, plus a git bundle
+
+```text
+aq migrate export [-h] --dest DIR [--include-secrets] [--no-claude] [--only PATH] [--allow-dirty] [--dry-run] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--dest` | The drive or folder to write aq-transfer/ into |
+| `--include-secrets` | Also copy .env files, lean.live*.json, accounts.json, state/, secrets/ and key files (the drive then holds secrets) |
+| `--no-claude` | Leave Claude Code's memory and plans out |
+| `--only` | Copy only the repo files under PATH (repeatable) |
+| `--allow-dirty` | Copy the uncommitted changes as files instead of refusing (the bundle carries commits only) |
+| `--dry-run` | Print what would happen, change nothing |
+| `--json` | Print JSON instead of text |
+
+#### `aq migrate import`
+
+Check every file's sha256, then put the transfer in place; Claude Code's memory moves to this path's project key
+
+```text
+aq migrate import [-h] --source DIR [--repo DIR] [--yes] [--dry-run] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--source` | The folder export wrote (the one holding aq-transfer/, or aq-transfer itself) |
+| `--repo` | The project folder to fill (default: this checkout) |
+| `--yes` | Confirm without a prompt (needed without a terminal) |
+| `--dry-run` | Print what would happen, change nothing |
+| `--json` | Print JSON instead of text |
+
+#### `aq migrate verify`
+
+Rehash every repo file of a transfer's manifest in place (exit 1 if any is missing or different)
+
+```text
+aq migrate verify [-h] --manifest FILE [--repo DIR] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--manifest` | The transfer's manifest.json |
+| `--repo` | The project folder to check (default: this checkout) |
 | `--json` | Print JSON instead of text |
 <!-- AQ:CLI_REFERENCE_END -->

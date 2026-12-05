@@ -149,11 +149,15 @@ def build_optimizer(model: nn.Module, training_config: dict[str, Any]) -> torch.
     return torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
 
 
-def optimizer_step(optimizer: torch.optim.Optimizer | SAM | Lookahead, compute_loss: Any) -> torch.Tensor:
+def optimizer_step(optimizer: torch.optim.Optimizer | SAM | Lookahead, compute_loss: Any, amp: Any = None) -> torch.Tensor:
     """One training step: zero the gradients, `compute_loss()` (forward and loss), backward, step. SAM takes the second forward
-    and backward at its perturbed weights. Returns the first loss, detached."""
+    and backward at its perturbed weights. With an fp16 `amp` (retraining.compute.Amp) the backward and step go through its gradient
+    scaler. Returns the first loss, detached."""
     optimizer.zero_grad()
     loss = compute_loss()
+    if amp is not None and amp.scaler is not None:
+        amp.backward_and_step(optimizer, loss)
+        return loss.detach()
     loss.backward()
     if isinstance(optimizer, SAM):
         optimizer.first_step()
@@ -560,11 +564,9 @@ def build_date_group_ids(dates: np.ndarray) -> np.ndarray:
 
 
 def select_device(prefer: str = "auto") -> str:
-    """'cuda' when asked for (or 'auto') and available, else 'cpu'. The production trainers stay on CPU; the lab may use a GPU."""
-    if prefer == "cpu":
-        return "cpu"
-    if prefer in {"auto", "cuda"} and torch.cuda.is_available():
-        return "cuda"
-    if prefer == "cuda":
-        raise RuntimeError("train.device = cuda, but torch sees no CUDA device")
-    return "cpu"
+    """'cpu', or 'cuda' when asked for (or 'auto') and torch sees one. A GPU is always opt-in: trainers pass --device, the lab its train.device."""
+    from retraining.compute import DEVICES, ComputeOptions, resolve_device
+
+    if prefer not in DEVICES:
+        raise ValueError(f"unknown device {prefer!r}; expected one of {', '.join(DEVICES)}")
+    return resolve_device(ComputeOptions(device=prefer), torch)

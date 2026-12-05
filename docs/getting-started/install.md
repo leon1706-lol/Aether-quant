@@ -27,3 +27,7 @@ aq hello --offline
 ## What a light install can do
 
 Every facade imports with only numpy and pandas present (`tests/test_lite_install.py` blocks every optional package and checks). A function that needs an extra imports it when called. For example, `compute_hrp_weights` needs scipy, so it raises `ModuleNotFoundError` on a light install and works after `pip install "aether-quant[research]"`.
+
+## On a workstation with an NVIDIA GPU
+
+`pip install --require-hashes -r requirements/lock/gpu.txt` installs the hash-locked set with CUDA torch (Windows, Python 3.14), then `pip install --no-deps -e .`. [A new machine](new-machine.md) walks through the whole move.

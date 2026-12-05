@@ -14,7 +14,7 @@
 ```powershell
 pip install -e .          # register `aq` from source (pyproject.toml)
 aq test                   # full suite, then the doc facts (aq test --risk etc. = one subsystem)
-#                         # no --parallel on a low-memory machine: each xdist worker imports torch
+#                         # --workers N (N from aq doctor) or --parallel (-n auto): each xdist worker imports torch, so never --parallel on a small machine (aq hardware show)
 aq test --coverage        # every group in turn under coverage: every tracked module must reach 100%
 aq test --coverage --changed   # the fast gate before a commit (the pre-commit hook): changed modules at 100%
 python scripts/scorecard_pins.py      # every install pinned by hash (OpenSSF Scorecard), must print 0
@@ -24,7 +24,10 @@ aq cycle status           # generations, shares, decay, what is due (RUNBOOK "Re
 aq docs sync              # refresh numbers quoted in the docs
 aq backtest               # real Lean backtest (Docker, ~1hr+): the owner runs this, never agents
 ruff check .              # must be clean before commit: 14 rule sets, each exclusion's reason in pyproject.toml (the pinned ruff, tools.in)
-aq doctor                 # is this machine set up: Python, the editable install, the hook, git, gh, Docker, RAM, config.json
+aq doctor                 # is this machine set up: Python, the editable install, the hook, git, gh, Docker, RAM, GPU, torch's CUDA build, compute profile, config.json
+aq hardware show          # CPU, RAM, GPU, torch, Docker, the class (small | standard | workstation) and a hint per gap; verify = the GPU proof, profile = the default compute flags
+aq bench train --matrix   # training speed and the IC reached per compute option (synthetic data); the flags are in docs/guide/training-performance.md
+aq migrate export --dest D:/ --dry-run   # a new machine: export | import | verify the untracked state with sha256s (docs/getting-started/new-machine.md)
 aq status                 # branch, CI of HEAD, hook and coverage gate, coverage age, Dependabot PRs, running Codespaces, todo.md
 aq test --impacted        # only the tests that name changed modules, no coverage (--watch reruns on every save)
 aq check                  # the pre-commit hook's gates without committing (--no-coverage skips the slow one)
@@ -55,10 +58,10 @@ aq lab train m1           # the model lab (aq lab --help, docs/guide/model-lab.m
 9. **New `config.json` keys default to current behaviour.** Behaviour flips are owner decisions, recorded in the Changelog.
 10. **`main.py` lives behind Lean's `from AlgorithmImports import *`,** which exports `time` (`datetime.time`) and `Exception` (.NET's, which no Python error matches, #276). Never `import time` there (use `from time import perf_counter as _perf_counter` after the star import), and keep `from builtins import Exception`. Run `tests/test_main_ensure_ready_smoke.py` after touching its imports or config reads. Read the **engine** log of any backtest before calling a failure understood (#132).
 11. **Latency-aware.** Hot-path code (`main.py` per-bar, `inference/`) allocates nothing new per bar without need, does no per-bar disk I/O, and keeps diagnostics behind default-off flags. Heavy imports stay out of Lean startup (#16).
-12. **Data parity is checked against live, not against code.** A dataset row sees the bars live would have at that tick (`features/cross_asset_timing.py`), and local `data/` and the Codespace's must be file-for-file identical (a push overlays, never deletes). After any feature or dataset change, compare a backtest's `feature_snapshot` with `aq evaluate --reconcile-features`. Don't run a heavy process during `aq backtest` on the PC: `import main` runs under `algorithm-creation-timeout`. CI runs Python 3.11, the dev PC 3.14, the Codespaces pandas 3: test with the stub guards, not by intuition.
+12. **Data parity is checked against live, not against code.** A dataset row sees the bars live would have at that tick (`features/cross_asset_timing.py`), and local `data/` and the Codespace's must be file-for-file identical (a push overlays, never deletes). After any feature or dataset change, compare a backtest's `feature_snapshot` with `aq evaluate --reconcile-features`. Don't run a heavy process during `aq backtest` on the dev machine: `import main` runs under `algorithm-creation-timeout`. CI runs Python 3.11 (and 3.14 in `python-newest`), the dev machine 3.14, the Codespaces pandas 3: test with the stub guards, not by intuition.
 13. **Codespaces bill the owner's budget: on only while a job runs.**
     - Run `aq codespace list` (or `gh codespace list`) at the start and end of every session, and stop anything idle (`aq codespace stop --all`).
-    - Anything that fits on the dev PC runs locally. Create every Codespace with `--idle-timeout 30m`.
+    - Anything that fits on the dev machine runs locally (a workstation runs the suite, the coverage gate, the clean checkout, Lean and training itself; a Codespace is for what needs Linux and cannot run in local Docker). Create every Codespace with `--idle-timeout 30m`.
     - The training Codespace is started for one job and stopped once results are pulled.
     - A Lean DinD Codespace bundles every Lean run of a phase into one lifetime, then `gh codespace delete` in the same session (its ~20 GB image is billed storage).
     - Record on and off times in the phase's Changelog "Hosts" bullet.
@@ -81,7 +84,10 @@ aq lab train m1           # the model lab (aq lab --help, docs/guide/model-lab.m
 | `aether_quant/` | The library, pinned by `tests/data/aether_quant_api.json`; `_templates/project/` is what `aq init` copies |
 | `formal/inventory.json` | Every public function of the trading and research paths and how it is proved (`scripts/formal_inventory.py`; the backlog only shrinks) |
 | `fuzz/` | Atheris fuzz targets (`targets.py`, run by `.github/workflows/fuzz.yml`; hypothesis drives them in the suite) |
-| `requirements/lock/` | Hash-locked install sets per job (`*.in` → `*.txt`, `scripts/lock_requirements.py`) |
+| `requirements/lock/` | Hash-locked install sets per job (`*.in` → `*.txt`, `scripts/lock_requirements.py`); `gpu` is the workstation's (Windows, Python 3.14, CUDA torch) |
+| `retraining/compute.py` · `dataset_cache.py` · `parallel.py` · `file_lock.py` · `train_bench.py` | V6.7.3's opt-in compute options (device, precision, threads, compile, resident data; every device branch lives here) · the parquet dataset cache · the ordered parallel map · the cross-process file lock · the synthetic training benchmark |
+| `aq_machine.py` | `aq hardware` (show, verify, profile), `aq bench train`, `aq migrate` (export, import, verify) and the doctor's machine checks |
+| `scripts/new_pc_setup.ps1` · `docs/getting-started/new-machine.md` · `docs/guide/training-performance.md` | A new Windows machine's setup and the order of its move · every compute flag and what it does |
 | `development/openssf_best_practices.md` | The OpenSSF Best Practices answers, ready for the owner to enter |
 | `experience/` · `audit/` · `monitoring/` · `notifications/` | Redis and Postgres pipeline · hash-chained audit log · FastAPI · Telegram |
 | `data_pipeline/` · `regime/` · `topology/` | Backfills · regime detection · topology overlay |
@@ -131,20 +137,20 @@ Every tracked `.py` outside `tests/` is measured, and the gate is literally 100%
 - **Gotchas:**
   - Never `--cov=pkg.module` (it double-imports); use bare `--cov` with `coverage report --include`.
   - Give each slice its own `COVERAGE_FILE`.
-  - On the 4 GB PC, run the full gate detached (`Start-Process aq -ArgumentList 'test','--coverage'`) with other apps closed.
+  - On a small machine (`aq doctor` warns below 8 GB), run the full gate detached (`Start-Process aq -ArgumentList 'test','--coverage'`) with other apps closed. On a workstation `aq test --coverage --workers N` runs it in the foreground.
   - Scripts a test runs as a subprocess are measured through `patch = ["subprocess"]`.
 
 ## Model training
 
-Train locally with `aq cycle retrain --host local --memory-profile low` (fits the 4 GB dev PC, slower; 14 GB for the standard profile; `--estimate` prints each profile's peak, `--smoke` proves the plumbing anywhere), or on the Codespace `aq-Training-Ground-Fixed` through the CLI (sync the full local project first, including gitignored files; bring model, data and extra files back afterwards). A stopped retrain continues with `aq cycle retrain --resume [RUN_ID]` (its folder `ml/cycle/retrain_<id>/` holds `resume.json`, `state.json`, `walk_forward_run_id`), a stopped `aq train` with `aq train --resume` (`ml/cycle/train_<id>/`, `retraining/run_resume.py`), and `--list-runs` lists both. On the 4 GB PC start a long run detached (`Start-Process`) and run nothing else heavy beside it: a background shell is stopped when memory runs low.
+Train locally with `aq cycle retrain --host local --memory-profile low` (fits a 4 GB machine, slower; 14 GB for the standard profile; 16 GB for `high`, which reads whole files and keeps windows resident; `--estimate` prints each profile's peak, `--smoke` proves the plumbing anywhere). With an NVIDIA GPU the opt-in compute flags apply to `aq train`, `aq cycle retrain` and `aq lab` (`--device cuda --precision bf16 --resident-data --compile --threads N --dataset-cache`, `--window-jobs N` or `--jobs N` for parallel windows, points and ablations); `aq hardware profile --set workstation` makes them the default, a run that uses them records `metrics.compute`, and the default stays CPU and float32 (`docs/guide/training-performance.md`). `aq hardware verify` is the proof on a new machine, and the baseline and experts honour only the device and threads. The remote option is the Codespace, `aq-Training-Ground-Fixed` through the CLI (sync the full local project first, including gitignored files; bring model, data and extra files back afterwards). A stopped retrain continues with `aq cycle retrain --resume [RUN_ID]` (its folder `ml/cycle/retrain_<id>/` holds `resume.json`, `state.json`, `walk_forward_run_id`), a stopped `aq train` with `aq train --resume` (`ml/cycle/train_<id>/`, `retraining/run_resume.py`), and `--list-runs` lists both. On a small machine start a long run detached (`Start-Process`) and run nothing else heavy beside it: a background shell is stopped when memory runs low.
 
-Lean backtests run on a temporary DinD Codespace (`scripts/codespace_lean_run.ps1`, `development/infrastructure.md`). Delete it when its runs are pulled.
+Lean backtests run in local Docker where the machine has the memory (a workstation; `development/infrastructure.md` "Workstation"), otherwise on a temporary DinD Codespace (`scripts/codespace_lean_run.ps1`). Delete a Codespace when its runs are pulled.
 
 ## CI
 
 `forward-ledger.yml` and `research-cycle.yml` run each session on free runners and write only to branch `forward-ledger`.
 
-`.github/workflows/ci.yml` (Python 3.11): `python-tests` (ubuntu and windows, 100% coverage gate over every tracked module, coverage XML/JSON/HTML and a JUnit report), `python-lint`, `dependency-audit`, `webui-tests` (with coverage and a blocking `npm audit`), `cli-smoke`, `workflows-lint`, and the guard jobs: fast-guards, subsystem-matrix, wheel-smoke, python-compat, docker-checks (dashboard image smoke and trivy), secret-scan (blocking on the tree), parity-smoke, lite-install, typecheck, docs, notebooks, bandit and cpp-sanitizers (the C++ accelerator under ASan and UBSan, with a canary that must abort). `codeql.yml`, `scorecard.yml` and `pages.yml` (docs, coverage reports, and the coverage and test badges on GitHub Pages) run beside it. `release.yml` attaches the wheel, sdist, SBOM, Sigstore signatures and SLSA provenance to each GitHub release, then reruns the Scorecard; its `backfill_tag` dispatch signs and attaches PyPI's files to an older release. Actions are pinned by commit and base images by digest; Dependabot moves the pins. `tests/test_ci_workflows.py` pins the shape: update it with any workflow change. No Lean backtest in CI. A Docker rebuild is required before any paper or live deploy once material code lands.
+`.github/workflows/ci.yml` (Python 3.11; `python-newest` runs the suite on 3.14 from the gpu lock): `python-tests` (ubuntu and windows, 100% coverage gate over every tracked module, coverage XML/JSON/HTML and a JUnit report), `python-lint`, `dependency-audit`, `webui-tests` (with coverage and a blocking `npm audit`), `cli-smoke`, `workflows-lint`, and the guard jobs: fast-guards, subsystem-matrix, wheel-smoke, python-compat, docker-checks (dashboard image smoke and trivy), secret-scan (blocking on the tree), parity-smoke, lite-install, typecheck, docs, notebooks, bandit and cpp-sanitizers (the C++ accelerator under ASan and UBSan, with a canary that must abort). `codeql.yml`, `scorecard.yml` and `pages.yml` (docs, coverage reports, and the coverage and test badges on GitHub Pages) run beside it. `release.yml` attaches the wheel, sdist, SBOM, Sigstore signatures and SLSA provenance to each GitHub release, then reruns the Scorecard; its `backfill_tag` dispatch signs and attaches PyPI's files to an older release. Actions are pinned by commit and base images by digest; Dependabot moves the pins. `tests/test_ci_workflows.py` pins the shape: update it with any workflow change. No Lean backtest in CI. A Docker rebuild is required before any paper or live deploy once material code lands.
 
 ## After every phase: what doesn't update itself
 
@@ -167,7 +173,7 @@ Automatic: the PyPI, CI, CodeQL, Scorecard, coverage and test badges; every `<!-
 
 ## Wrap-up checklist
 
-`aq phase check` lists what of this is still open. After every code change, from [`development/verification.md`](development/verification.md) (`aq verify --list`): unit tests added; for a new invariant in a safety, admission or ledger path a Lean spec with its differential test (`formal/README.md`, `aq prove`) and a property test; for a new public function the `aether_quant` export (rule 14); `aq verify --quick` on the PC; `aq test --coverage --changed` and `python scripts/scorecard_pins.py`; `aq test` (a Codespace when the PC cannot finish it, #324), `aq test --coverage` at 100%, and ruff green; `aq docs sync`; vault regenerated. Before handing over a commit also run `scripts/clean_checkout_test.ps1` (CI has no gitignored files), or on the 4 GB dev PC `scripts/codespace_verify.ps1 -Start`, which runs every CI job except Windows, the webui image build and `npm audit` on a Codespace. A change to the live path adds Lean on a DinD Codespace and the parity test (rule 6). Install the pre-commit hook once: `python scripts/install_hooks.py`.
+`aq phase check` lists what of this is still open. After every code change, from [`development/verification.md`](development/verification.md) (`aq verify --list`): unit tests added; for a new invariant in a safety, admission or ledger path a Lean spec with its differential test (`formal/README.md`, `aq prove`) and a property test; for a new public function the `aether_quant` export (rule 14); `aq verify --quick`; `aq test --coverage --changed` and `python scripts/scorecard_pins.py`; `aq test` (on a small machine a Codespace when it cannot finish, #324), `aq test --coverage` at 100%, and ruff green; `aq docs sync`; vault regenerated. Before handing over a commit also run `scripts/clean_checkout_test.ps1` (CI has no gitignored files), or on a small machine `scripts/codespace_verify.ps1 -Start`, which runs every CI job except Windows, the webui image build and `npm audit` on a Codespace. A change to the live path adds Lean on a DinD Codespace and the parity test (rule 6). Install the pre-commit hook once: `python scripts/install_hooks.py`.
 
 `aq vault graph --summary "..." --files file1.py file2.py` runs both vault commands; by hand:
 

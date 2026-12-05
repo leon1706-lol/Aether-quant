@@ -21,6 +21,23 @@ def test_the_device_is_cpu_unless_cuda_is_there_and_asked_for(monkeypatch):
     assert tu.select_device("auto") == "cuda" and tu.select_device("cuda") == "cuda" and tu.select_device("cpu") == "cpu"
 
 
+def test_an_unknown_device_is_an_error_not_a_silent_cpu():
+    with pytest.raises(ValueError, match="unknown device 'tpu'"):
+        tu.select_device("tpu")
+
+
+def test_a_scaled_step_goes_through_the_amp_scaler_and_a_plain_one_does_not():
+    layer = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(layer.parameters(), lr=0.1)
+    seen = []
+    amp = type("FakeAmp", (), {"scaler": object(), "backward_and_step": lambda self, opt, loss: (seen.append("scaled"), loss.backward(), opt.step())})()
+    loss = tu.optimizer_step(optimizer, lambda: layer(torch.ones(1, 2)).sum(), amp)
+    assert seen == ["scaled"] and not loss.requires_grad
+    inert = type("Inert", (), {"scaler": None})()
+    tu.optimizer_step(optimizer, lambda: layer(torch.ones(1, 2)).sum(), inert)
+    assert seen == ["scaled"], "no scaler: the ordinary backward and step"
+
+
 def test_seeding_repeats_and_batches_hold_whole_dates():
     tu.set_seed(3)
     first = torch.rand(2)

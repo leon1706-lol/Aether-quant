@@ -159,9 +159,13 @@
   "retraining.artifacts": "excluded:orchestration",
   "retraining.auto_rollback": "backlog",
   "retraining.backtest_gate": "backlog",
+  "retraining.compute": "excluded:orchestration",
+  "retraining.dataset_cache": "excluded:io",
+  "retraining.file_lock": "excluded:io",
   "retraining.lean_backtest": "excluded:io",
   "retraining.model_catalog": "backlog",
   "retraining.orchestrator": "excluded:orchestration",
+  "retraining.parallel": "excluded:orchestration",
   "retraining.planning": "excluded:orchestration",
   "retraining.postgres_registry": "excluded:io",
   "retraining.rollback_hardening": "excluded:orchestration",
@@ -169,6 +173,7 @@
   "retraining.run_resume": "excluded:io",
   "retraining.slicing": "backlog",
   "retraining.status_export": "excluded:io",
+  "retraining.train_bench": "excluded:orchestration",
   "retraining.validation_gate": "backlog",
   "retraining.vault_client": "excluded:io",
   "retraining.vault_commands": "excluded:io",
@@ -286,6 +291,7 @@
   "risk.rl_sizing:rl_sizing_multiplier": "spec:RlSizing",
   "risk.vol_target:volatility_target_weights": "spec:VolTarget",
   "risk_controls:assess_drawdown_lock": "spec:RiskControls",
-  "risk_controls:cap_target_weight": "spec:RiskControls"
+  "risk_controls:cap_target_weight": "spec:RiskControls",
+  "retraining.slicing:gather_windows_torch": "excluded:torch-only"
  }
 }

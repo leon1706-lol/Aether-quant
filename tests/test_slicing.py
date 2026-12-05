@@ -126,3 +126,26 @@ def test_read_csv_float32_is_a_plain_read_in_float32(tmp_path):
     header = tmp_path / "h.csv"
     header.write_text("date,x\n", encoding="utf-8")
     assert slicing.read_csv_float32(header).empty
+
+
+@settings(max_examples=40, deadline=None)
+@given(st.lists(st.sampled_from(["A", "B", "C", "D"]), min_size=1, max_size=40), st.integers(min_value=1, max_value=8))
+def test_gather_windows_torch_equals_the_numpy_gather(tickers, window):
+    import torch
+
+    frame, names = _frame(tickers, features=2, seed=len(tickers))
+    matrix = frame[names].to_numpy(dtype=np.float32)
+    index = slicing.sequence_window_index(np.asarray(tickers, dtype=object), window)
+    got = slicing.gather_windows_torch(torch.from_numpy(matrix), torch.from_numpy(index))
+    assert got.dtype == torch.float32 and np.array_equal(got.numpy(), slicing.gather_windows(matrix, index))
+
+
+def test_the_high_profile_reads_the_whole_file_and_keeps_data_resident(tmp_path):
+    high, standard = slicing.memory_profile("high"), slicing.memory_profile("standard")
+    assert high.resident and high.dataset_cache and high.lazy_windows and high.read_chunk_rows == 0 and high.min_total_gb == 16.0
+    assert not (standard.resident or standard.dataset_cache or slicing.memory_profile("low").resident)
+    assert slicing.estimate_peak_gb(280_000, 254, 66, window=30, profile="high") > slicing.estimate_peak_gb(280_000, 254, 66, window=30, profile="low")
+    path = tmp_path / "d.csv"
+    frame = pd.DataFrame({"date": ["2020-01-01", "2020-01-02"], "x": [0.5, 1.25], "n": [1, 2]})
+    frame.to_csv(path, index=False)
+    pd.testing.assert_frame_equal(slicing.read_csv_float32(path, chunk_rows=0), slicing.read_csv_float32(path, chunk_rows=1))

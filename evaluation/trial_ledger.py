@@ -22,6 +22,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from retraining.file_lock import exclusive_lock
+
 ROLES = ("candidate", "verification", "placebo", "plumbing")
 VARIANCE_FLOOR = 0.04
 LEDGER_PHASES = ("v650", "v660", "v669", "v6610")
@@ -52,7 +54,7 @@ def append_trial(
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8", newline="\n") as handle:
+    with exclusive_lock(str(path.resolve())), path.open("a", encoding="utf-8", newline="\n") as handle:  # a parallel sweep appends from several processes
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
     return entry
 

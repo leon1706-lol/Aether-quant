@@ -227,3 +227,16 @@ def test_the_dashboard_command_mounts_data_only_when_asked_and_the_webui_runs_do
     assert aq_cli.cmd_webui(_ns(docker=True, image="img", build=True, port=8080, data=str(tmp_path))) == 0 and ran[1][1] == "build" and "aether-quant-dashboard:latest" in ran[-1]
     assert aq_cli.cmd_webui(_ns(docker=True, image="img", build=True, port=8080, data=None)) == 4
     assert aq_cli.cmd_webui(_ns()) == 0 and ran[-1][1:] == ["run", "dev", "--", "--port", "8080"]
+
+
+def test_retrain_forwards_the_compute_flags_and_jobs_to_the_script(cycle, monkeypatch):
+    ran = []
+    monkeypatch.setattr(aq_cli.subprocess, "run", lambda command, cwd, check: ran.append(command) or SimpleNamespace(returncode=0))
+    base = dict(host="local", if_due=False, procedure="stack", smoke=False, dry_run=False, device="cuda", precision="bf16", resident=True, jobs=2)
+    assert aq_cli._cycle_retrain(_ns(**base)) == 0
+    assert ran[-1][-7:] == ["--device", "cuda", "--precision", "bf16", "--resident-data", "--jobs", "2"]
+    assert aq_cli._cycle_retrain(_ns(host="local", estimate=True, jobs=3)) == 0 and ran[-1][-2:] == ["--jobs", "3"]
+    assert aq_cli._cycle_retrain(_ns(host="local", estimate=True)) == 0 and "--jobs" not in ran[-1]
+    assert aq_cli._cycle_retrain(_ns(host="local", resume="latest", precision="fp32")) == 0 and ran[-1][-3:] == ["--resume", "--precision", "fp32"]
+    assert aq_cli._cycle_retrain(_ns(**{**base, "device": None, "precision": None, "resident": None, "jobs": None})) == 0
+    assert "--device" not in ran[-1] and "--jobs" not in ran[-1]

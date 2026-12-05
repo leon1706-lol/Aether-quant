@@ -120,6 +120,10 @@ Research a pre-registered round, freeze one candidate, read the holdouts once, s
 
 **In both modes:** a blended row is written on a decision day, every `blend_every` sessions, or on a guard trip. A guard trip (15% drawdown) or a `dead` state takes capital off at once. Capital no generation may hold sits in T-bills.
 
+### Retraining on a workstation
+
+With an NVIDIA GPU and 24 GB or more (`aq hardware show` says `workstation`): `aq cycle retrain --host local --procedure stack --memory-profile high --device cuda --precision bf16 --resident-data --jobs 2`. `--estimate` prints each profile's peak for your dataset and, with `--jobs`, the total. The run's metrics record how it was trained, and a GPU retrain goes through the same gates as a CPU one. `aq hardware profile --set workstation` makes these flags the default. Proof of a new machine: `aq hardware verify`. The flags are in [Training performance](docs/guide/training-performance.md).
+
 ### Retraining on a small machine
 
 1. `pip install -e .[train]`, then `aq cycle retrain --host local --smoke`: every stage on a synthetic panel, on any machine, in about a minute.

@@ -322,8 +322,15 @@ def _tcp_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _hardware_probe() -> dict:
+    import aq_machine
+
+    return aq_machine.detect_hardware()
+
+
 DOCTOR_PROBES: dict[str, Callable[..., Any]] = {
     "which": shutil.which,
+    "hardware": _hardware_probe,
     "ram_gb": _total_ram_gb,
     "disk_free_gb": lambda root: shutil.disk_usage(root).free / 1e9,
     "tcp_open": _tcp_open,
@@ -386,7 +393,12 @@ def doctor_checks(root: Path = ROOT_DIR, probes: Mapping[str, Callable[..., Any]
     elif ram < 8:
         checks.append(_check("RAM", "warn", f"{ram:.1f} GB", "train with --memory-profile low; never aq test --parallel"))
     else:
-        checks.append(_check("RAM", "ok", f"{ram:.1f} GB"))
+        workers = max(1, int(ram // 1.5))
+        checks.append(_check("RAM", "ok", f"{ram:.1f} GB" + (f": aq test --workers N is safe (N up to {workers}, bounded by the cores)" if ram >= 16 else "")))
+    if "hardware" in probes:
+        import aq_machine
+
+        checks += [_check(row["name"], row["status"], row["detail"], row["fix"]) for row in aq_machine.machine_checks(probes["hardware"]())]
     free = probes["disk_free_gb"](root)
     checks.append(_check("disk", "ok" if free >= 10 else "warn", f"{free:.0f} GB free", "free space: aq clean ml / coverage / caches"))
     pins = root / "ml" / "artifact_pins.json"

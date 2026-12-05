@@ -179,6 +179,7 @@ REQUIRED_ARGS = {
     "lab sweep": "m --grid model.ridge=1,2", "lab explain": "latest", "lab ablate": "latest", "lab seeds": "latest", "lab export": "latest --name n",
     "dataset info": "d.csv", "dataset leakage": "d.csv", "trials add": "--trial-id t --role candidate --sharpe 0.1 --obs 10", "runs show": "r",
     "runs diff": "a b", "release check": "v1.0.0", "queue add": "q -- echo x", "queue run": "q", "queue retry": "q", "queue remove": "q",
+    "migrate export": "--dest d", "migrate import": "--source d", "migrate verify": "--manifest m.json",
 }
 
 # Every read command prints JSON with --json, every write has --dry-run (or --check), every deletion or loosening asks (--yes).
@@ -193,15 +194,16 @@ READ_COMMANDS = {
     "overfit hurdle", "overfit haircut", "overfit mintrl", "lab train", "lab runs", "lab show", "lab eval", "lab compare", "lab sweep", "lab explain",
     "lab ablate", "lab seeds", "lab export", "dataset build", "dataset info", "dataset leakage", "stack inspect", "stack decay", "stack attrib",
     "trials count", "trials list", "trials dsr", "runs list", "runs show", "runs diff", "api-diff", "release check", "health",
-    "stack diagnose", "queue status", "queue add",
+    "stack diagnose", "queue status", "queue add", "hardware show", "hardware verify", "hardware profile", "bench train", "migrate verify",
 }
 WRITE_COMMANDS = {
     "models remove", "init", "train", "test", "backtest", "cycle daily", "cycle retrain", "cycle schedule", "docker up", "docker build", "docker down",
     "docker ps", "docker logs", "config set", "config preset", "lean set", "retrain", "trade-lock", "kill-switch", "render-lean-config", "live up",
     "live down", "docs cli", "hooks install", "hooks coverage", "commit", "ci local", "deps apply", "codespace stop", "codespace delete", "vault record",
     "vault graph", "scaffold", "features build", "lab train", "dataset build", "trials add", "queue add", "queue run", "queue retry", "queue remove",
+    "hardware profile", "migrate export", "migrate import",
 }
-CONFIRM_COMMANDS = {"clean", "trade-lock", "kill-switch", "live up", "coverage clean", "codespace delete", "users rotate", "users remove", "secrets delete", "queue remove"}
+CONFIRM_COMMANDS = {"clean", "trade-lock", "kill-switch", "live up", "coverage clean", "codespace delete", "users rotate", "users remove", "secrets delete", "queue remove", "migrate import"}
 EXEMPT = {
     "models install": "downloads into the cache after its sha256 check; aq models remove undoes it",
     "models score": "prints scores, or writes the --out file it names",
@@ -253,7 +255,7 @@ def test_every_leaf_has_examples_and_no_version_history_in_its_help():
 
 def test_every_leaf_parses_to_its_command():
     parser = aq_cli.build_parser()
-    modules = {"aq_cli", "aq_devtools", "aq_testtools", "aq_lab_cli"}
+    modules = {"aq_cli", "aq_devtools", "aq_testtools", "aq_lab_cli", "aq_machine"}
     problems = []
     for name in _leaves():
         argv = [*name.split(), *shlex.split(REQUIRED_ARGS.get(name, ""))]

@@ -47,3 +47,10 @@ def test_a_toml_config_on_python_3_10_says_it_needs_3_11(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "version_info", (3, 10, 0))
     with pytest.raises(ValueError, match="3.11"):
         spec.read_toml(tmp_path / "c.toml")
+
+
+def test_the_device_defaults_to_cpu_and_the_workstation_profile_is_a_valid_choice():
+    assert spec.DEFAULTS["train"]["device"] == "cpu"
+    assert spec.validate(spec.merge(spec.DEFAULTS, {"train": {"memory_profile": "high", "device": "cuda"}})) == []
+    problems = spec.validate(spec.merge(spec.DEFAULTS, {"train": {"device": "tpu"}}))
+    assert problems == ["train.device must be cpu, cuda or auto, not 'tpu'"]

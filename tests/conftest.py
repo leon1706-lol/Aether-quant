@@ -34,6 +34,17 @@ def _register_hypothesis_profiles() -> None:
 _register_hypothesis_profiles()
 
 
+def _no_compute_profile() -> None:
+    """V6.7.3: the owner's `~/.aq/compute.json` (GPU, bf16, ...) must never reach a test: point the profile at a file that does not exist."""
+    import os
+    import tempfile
+
+    os.environ["AQ_COMPUTE_FILE"] = str(Path(tempfile.gettempdir()) / "aq-tests-no-compute-profile" / "compute.json")
+
+
+_no_compute_profile()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _the_installed_models_are_left_alone():
     from retraining.artifact_pins import compute_artifact_pins

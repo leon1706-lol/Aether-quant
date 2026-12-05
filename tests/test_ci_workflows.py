@@ -219,6 +219,17 @@ def test_actionlint_is_pinned_to_a_fixed_version():
 
 
 # ---------------------------------------------------------------------------
+def test_python_newest_runs_the_suite_on_the_workstations_interpreter_from_the_gpu_lock():
+    job = _load(CI)["jobs"]["python-newest"]
+    setup = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-python@"))
+    assert job["runs-on"] == "windows-latest" and job["timeout-minutes"] <= 60 and job["env"] == {"HYPOTHESIS_PROFILE": "light"}
+    runs = _scripts(job)
+    assert "--require-hashes -r requirements/lock/gpu.txt" in runs and "--no-deps -e ." in runs and 'pytest -m "not lean_backtest"' in runs
+    assert setup["with"]["python-version"] == "3.14"
+    assert "Programming Language :: Python :: 3.14" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert (ROOT / "requirements" / "lock" / "gpu.txt").read_text(encoding="utf-8").count("--index-url https://download.pytorch.org/whl/cu1") == 1
+
+
 # V5.5.0 - the guard jobs added for the offline/live-parity round. Each test
 # pins one property that a refactor of ci.yml could silently lose.
 # ---------------------------------------------------------------------------
@@ -229,7 +240,7 @@ V550_JOBS = (
     "fast-guards", "subsystem-matrix", "wheel-smoke", "python-compat", "docker-checks",
     "parity-smoke", "secret-scan",
 )
-V665_JOBS = ("lite-install", "typecheck", "docs", "notebooks", "bandit")
+V665_JOBS = ("lite-install", "typecheck", "docs", "notebooks", "bandit", "python-newest")
 CODEQL = ROOT / ".github" / "workflows" / "codeql.yml"
 SCORECARD = ROOT / ".github" / "workflows" / "scorecard.yml"
 PAGES = ROOT / ".github" / "workflows" / "pages.yml"

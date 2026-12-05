@@ -27,18 +27,23 @@ GIB = 1024.0 ** 3
 @dataclass(frozen=True)
 class MemoryProfile:
     """How a trainer holds its data. `min_total_gb` is the RAM `ram_preflight` asks of a local host under this profile; `timeout_factor`
-    scales the walk-forward's per-trainer timeouts (a low-profile trainer is slower: at 1x the later windows' trainers were killed, #408)."""
+    scales the walk-forward's per-trainer timeouts (a low-profile trainer is slower: at 1x the later windows' trainers were killed, #408).
+    `resident` keeps the training tensors on the compute device for the whole run and `dataset_cache` reads the dataset from a parquet
+    cache (retraining/compute.py, retraining/dataset_cache.py); `read_chunk_rows` 0 reads the whole file at once."""
     name: str
     lazy_windows: bool
     read_chunk_rows: int
     checkpoint_every: int
     min_total_gb: float
     timeout_factor: float = 1.0
+    resident: bool = False
+    dataset_cache: bool = False
 
 
 PROFILES = {
     "standard": MemoryProfile("standard", lazy_windows=False, read_chunk_rows=40_000, checkpoint_every=0, min_total_gb=14.0),
     "low": MemoryProfile("low", lazy_windows=True, read_chunk_rows=10_000, checkpoint_every=1, min_total_gb=3.5, timeout_factor=4.0),
+    "high": MemoryProfile("high", lazy_windows=True, read_chunk_rows=0, checkpoint_every=1, min_total_gb=16.0, resident=True, dataset_cache=True),
 }
 
 
@@ -56,7 +61,7 @@ def estimate_peak_gb(rows: int, columns: int, features: int, *, window: int, pro
     and an int32 index), and a fixed 0.6 GB for the interpreter, torch and the model. The sequence stage is the largest of the stack's
     stages; the others hold the frame and a flat copy of it."""
     chosen = memory_profile(profile)
-    frame = rows * columns * 4 + chosen.read_chunk_rows * columns * 8
+    frame = rows * columns * 4 + (chosen.read_chunk_rows or rows) * columns * 8
     if chosen.lazy_windows:
         windows = rows * features * 4 + rows * window * 4
     else:
@@ -94,13 +99,23 @@ def gather_windows(matrix: np.ndarray, index: np.ndarray) -> np.ndarray:
     return out
 
 
+def gather_windows_torch(matrix: Any, index: Any) -> Any:
+    """`gather_windows` on torch tensors, wherever they live (a GPU's resident matrix): the (len(index), window, features) windows,
+    every -1 position a row of zeros."""
+    out = matrix[index.clamp(min=0).long()]
+    return out.masked_fill((index < 0).unsqueeze(-1), 0.0)
+
+
 def read_csv_float32(path: Path | str, chunk_rows: int = 40_000) -> pd.DataFrame:
     """`pd.read_csv(path)` with every float64 column as float32, parsed in chunks: the whole file is never held in float64. Dates,
-    tickers and boolean flags keep their types."""
+    tickers and boolean flags keep their types. `chunk_rows` 0 (the high profile) parses the file in one read."""
     import pandas as pd
 
+    if int(chunk_rows) <= 0:
+        whole = pd.read_csv(path)
+        return whole.astype(dict.fromkeys(whole.columns[whole.dtypes == np.float64], np.float32))
     parts = []
-    for chunk in pd.read_csv(path, chunksize=max(1, int(chunk_rows))):
+    for chunk in pd.read_csv(path, chunksize=int(chunk_rows)):
         parts.append(chunk.astype(dict.fromkeys(chunk.columns[chunk.dtypes == np.float64], np.float32)))
     return pd.concat(parts, ignore_index=True)  # a header-only file still yields one (empty) chunk
 

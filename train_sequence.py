@@ -47,6 +47,7 @@ import logging
 import os
 import random
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,7 +58,22 @@ import torch.nn as nn
 
 from lab.training_utils import EarlyStopMonitor, SwaController, auxiliary_loss, optimizer_step
 from performance_probe import install_sigterm_witness
-from retraining.slicing import PROFILES, gather_windows, log_peak, memory_profile, read_csv_float32, sequence_window_index
+from retraining.compute import (
+    Amp,
+    add_compute_arguments,
+    apply_compute,
+    compute_record,
+    load_checkpoint,
+    maybe_compile,
+    options_from_args,
+    place,
+    restore_rng_snapshot,
+    rng_snapshot,
+    to_cpu,
+    with_profile,
+)
+from retraining.dataset_cache import read_dataset
+from retraining.slicing import PROFILES, gather_windows, gather_windows_torch, log_peak, memory_profile, read_csv_float32, sequence_window_index
 from train import (
     CONTEXT_OBJECTIVES,
     HORIZON_HEAD_SPECS,
@@ -133,6 +149,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--memory-profile", choices=sorted(PROFILES), default="standard", help="standard (default) or low: train on a small machine")
     parser.add_argument("--resume", action="store_true", help="continue from the version's checkpoint.pt (the low profile writes one per epoch)")
     parser.add_argument("--log-peak-memory", type=str, default=None, help="append this run's peak memory to this JSONL file")
+    add_compute_arguments(parser)
     return parser.parse_args()
 
 
@@ -163,20 +180,23 @@ def read_dataset_compact(path: Path, chunk_rows: int = 40_000) -> pd.DataFrame:
     return read_csv_float32(path, chunk_rows=chunk_rows)
 
 
-def rng_state(generator: torch.Generator | None) -> dict:
-    """Every random stream a training epoch draws from, so a resumed run continues the interrupted one's draws."""
-    return {
+def rng_state(generator: torch.Generator | None, device: str = "cpu") -> dict:
+    """Every random stream a training epoch draws from, so a resumed run continues the interrupted one's draws. A GPU run adds its CUDA generators."""
+    state = {
         "torch": torch.get_rng_state(), "numpy": np.random.get_state(), "python": random.getstate(),
         "generator": generator.get_state() if generator is not None else None,
     }
+    cuda = rng_snapshot(device)
+    return state if cuda is None else {**state, "cuda": cuda}
 
 
-def restore_rng_state(state: dict, generator: torch.Generator | None) -> None:
+def restore_rng_state(state: dict, generator: torch.Generator | None, device: str = "cpu") -> None:
     torch.set_rng_state(state["torch"])
     np.random.set_state(state["numpy"])
     random.setstate(state["python"])
     if generator is not None and state["generator"] is not None:
         generator.set_state(state["generator"])
+    restore_rng_snapshot(state.get("cuda"), device)
 
 
 def save_checkpoint(path: Path, state: dict) -> None:
@@ -204,8 +224,50 @@ class LazySequenceWindows:
             key = key.cpu().numpy()
         return torch.from_numpy(gather_windows(self.matrix, self.index[key]))
 
-    def to(self, device) -> LazySequenceWindows:
-        return self
+    def to(self, device) -> LazySequenceWindows | DeviceSequenceWindows:
+        """The windows on `device`: the same object for the CPU, else one matrix and index on the device that gathers windows there."""
+        if str(device) == "cpu":
+            return self
+        return DeviceSequenceWindows(_device_matrix(self.matrix, device), torch.from_numpy(self.index).to(device))
+
+
+_DEVICE_MATRICES: dict[tuple[int, str], tuple[np.ndarray, torch.Tensor]] = {}
+
+
+def _device_matrix(matrix: np.ndarray, device) -> torch.Tensor:
+    """One upload of a row matrix per device: the train, validation and backtest windows all gather from it."""
+    key = (id(matrix), str(device))
+    cached = _DEVICE_MATRICES.get(key)
+    if cached is None or cached[0] is not matrix:
+        cached = _DEVICE_MATRICES[key] = (matrix, torch.from_numpy(np.ascontiguousarray(matrix, dtype=np.float32)).to(device))
+    return cached[1]
+
+
+class DeviceSequenceWindows:
+    """`LazySequenceWindows` with its row matrix and window index on a compute device (resident data): `windows[rows]` is the same
+    float32 tensor, gathered there (`retraining.slicing.gather_windows_torch`), so no window crosses the PCIe bus per batch."""
+
+    def __init__(self, matrix: torch.Tensor, index: torch.Tensor):
+        self.matrix = matrix
+        self.index = index
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+    def __getitem__(self, key) -> torch.Tensor:
+        if isinstance(key, np.ndarray):
+            key = torch.from_numpy(key)
+        if isinstance(key, torch.Tensor):
+            key = key.to(self.index.device)
+        return gather_windows_torch(self.matrix, self.index[key])
+
+    def to(self, device) -> LazySequenceWindows | DeviceSequenceWindows:
+        if str(device) == "cpu":
+            return self.cpu()
+        return DeviceSequenceWindows(self.matrix.to(device), self.index.to(device))
+
+    def cpu(self) -> LazySequenceWindows:
+        return LazySequenceWindows(self.matrix.cpu().numpy(), self.index.cpu().numpy())
 
 
 def _split_sequence_tensors(
@@ -352,6 +414,8 @@ def main() -> int:
         if not bool(training_config.get("enabled", True)):
             LOGGER.info("train_sequence: disabled via config - skipping.")
             return 0
+        compute_options = with_profile(options_from_args(args), profile)
+        device_name = apply_compute(compute_options)  # a GPU that is not there fails here, before the dataset is read
 
         min_train_rows = int(training_config.get("min_train_rows", 200))
         min_validation_rows = int(training_config.get("min_validation_rows", 30))
@@ -427,7 +491,10 @@ def main() -> int:
         if not dataset_path.exists():
             LOGGER.info("train_sequence: dataset not found at %s - skipping.", dataset_path)
             return 0
-        dataset = read_dataset_compact(dataset_path, chunk_rows=profile.read_chunk_rows)
+        if compute_options.dataset_cache:
+            dataset = read_dataset(dataset_path, chunk_rows=profile.read_chunk_rows, float32=True, cache=True)
+        else:
+            dataset = read_dataset_compact(dataset_path, chunk_rows=profile.read_chunk_rows)
 
         required_columns = set(feature_names) | {
             "target_direction",
@@ -478,7 +545,7 @@ def main() -> int:
 
         set_seed(seed)
         label_noise_generator = torch.Generator().manual_seed(seed + 7919) if label_noise_std > 0.0 else None
-        device = torch.device("cpu")
+        device = torch.device(device_name)
 
         LOGGER.info("train_sequence: building (rows=%d, window=%d, features=%d) sequence tensor...", len(eligible), window_size, len(feature_names))
         sequences = None  # V5.8.0: each split builds its own windows (no full-dataset array, no copies)
@@ -513,6 +580,11 @@ def main() -> int:
         # row window succeed on retry.
         del sequences
         gc.collect()
+        # resident data feeds the cross-sectional batches (indexed per batch); a random-batch DataLoader keeps its tensors on the CPU
+        data_options = compute_options if batch_mode == "cross_sectional" else replace(compute_options, resident=False)
+        if data_options.resident and device_name != "cpu":
+            train_features = train_features.to(device)
+            train_targets = place(train_targets, data_options, device_name)
 
         target_names_sorted = sorted(train_targets)
         if batch_mode == "cross_sectional":
@@ -574,6 +646,10 @@ def main() -> int:
         negative_count = max(float(len(train_split_frame) - train_split_frame["target_direction"].sum()), 1.0)
         pos_weight = torch.tensor(negative_count / positive_count, dtype=torch.float32, device=device)
         direction_criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+        amp = Amp(compute_options, device_name, optimizer)
+        forward_module, compile_status = maybe_compile(
+            model, compute_options, sample_inputs=(train_features[0:8].to(device),) if compute_options.compile != "off" else ()
+        )
 
         best_state = None
         best_epoch = 0
@@ -606,7 +682,7 @@ def main() -> int:
         checkpoint_path = sequence_candidate_output_paths(args.version_id)["version_dir"] / "checkpoint.pt" if profile.checkpoint_every else None
         start_epoch, stopped = 1, False
         if args.resume and checkpoint_path is not None and checkpoint_path.exists():
-            saved = torch.load(checkpoint_path, weights_only=False)
+            saved = load_checkpoint(checkpoint_path)
             model.load_state_dict(saved["model"])
             optimizer.load_state_dict(saved["optimizer"])
             if scheduler is not None and saved["scheduler"] is not None:
@@ -615,12 +691,12 @@ def main() -> int:
             epochs_without_improvement, history = saved["epochs_without_improvement"], saved["history"]
             swa.restore(saved)
             monitor.daily_rows = list(saved.get("epoch_daily_ic") or [])
-            restore_rng_state(saved["rng"], label_noise_generator)
+            restore_rng_state(saved["rng"], label_noise_generator, device_name)
             start_epoch, stopped = int(saved["epoch"]) + 1, bool(saved["stopped"])
             LOGGER.info("train_sequence: resumed from %s after epoch %d", checkpoint_path, start_epoch - 1)
 
         def batch_loss(features, targets, group_ids, date_weights):
-            outputs = model(features)
+            outputs = amp.forward(forward_module, features)
             loss = compute_combined_multitask_loss(
                 outputs,
                 targets,
@@ -684,7 +760,7 @@ def main() -> int:
 
             for batch_features, batch_targets, batch_group_ids, batch_date_weights in batch_source:
                 batch_targets = add_rank_label_noise(batch_targets, HORIZON_HEAD_SPECS, label_noise_std, label_noise_generator)
-                loss = optimizer_step(optimizer, functools.partial(batch_loss, batch_features, batch_targets, batch_group_ids, batch_date_weights))
+                loss = optimizer_step(optimizer, functools.partial(batch_loss, batch_features, batch_targets, batch_group_ids, batch_date_weights), amp)
 
                 running_loss += float(loss.item()) * len(batch_features)
                 sample_count += len(batch_features)
@@ -741,7 +817,7 @@ def main() -> int:
                     "epoch": epoch, "stopped": stop, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                     "scheduler": scheduler.state_dict() if scheduler is not None else None, "best_state": best_state, "best_epoch": best_epoch,
                     "best_validation_metric": best_validation_metric, "epochs_without_improvement": epochs_without_improvement, "history": history,
-                    **swa.checkpoint(), "epoch_daily_ic": monitor.daily_rows, "rng": rng_state(label_noise_generator),
+                    **swa.checkpoint(), "epoch_daily_ic": monitor.daily_rows, "rng": rng_state(label_noise_generator, device_name),
                 })
             if stop:
                 break
@@ -759,6 +835,11 @@ def main() -> int:
             best_epoch = len(history)
 
         model.load_state_dict(best_state)
+        if device_name != "cpu":  # trained on the device; the thresholds, metrics and export run on the CPU, as they always did
+            model, validation_features, validation_targets, backtest_features, backtest_targets, direction_criterion = to_cpu(
+                model, validation_features, validation_targets, backtest_features, backtest_targets, direction_criterion
+            )
+            device = torch.device("cpu")
         model.eval()
         validation_outputs_for_threshold = forward_in_batches(model, validation_features)
         tuned_threshold, tuned_validation_direction_metrics = find_optimal_threshold(
@@ -868,6 +949,7 @@ def main() -> int:
                 net_performance_context=net_performance_context,
             ),
             "history": history,
+            **({"compute": record} if (record := compute_record(compute_options, device_name, compile_status=compile_status)) else {}),
         }
         # Stage 5 of the rank-pivot roadmap (development/Problems.md#43) -
         # see train_multitask.py's identical wiring and

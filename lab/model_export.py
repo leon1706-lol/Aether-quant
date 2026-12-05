@@ -58,7 +58,7 @@ def export_files(run_dir: Path, *, card: str) -> dict[str, bytes]:
     module = trainer.load_model_module(run_dir.parent.parent / "models" / record["model"])
     hparams = {key: value for key, value in spec["model"].items() if key not in {"template", "name"}}
     model = module.build(len(features), [head], **hparams)
-    model.load_state_dict(torch.load(sorted(run_dir.glob(f"model_*_seed_{seed}.pt"))[-1], weights_only=True))
+    model.load_state_dict(torch.load(sorted(run_dir.glob(f"model_*_seed_{seed}.pt"))[-1], map_location="cpu", weights_only=True))
     model.eval()
     state = architectures.export_state_dict(model)
     if template == "tcn":

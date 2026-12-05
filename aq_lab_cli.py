@@ -8,6 +8,8 @@ it and prints. Registered by `register(subparsers)` from `aq_cli.build_parser()`
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import json
 import os
 import re
@@ -17,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import aq_devtools as dev
+from retraining import compute as compute_lib
 
 ROOT_DIR = dev.ROOT_DIR
 PROJECT_LEDGER = ROOT_DIR / "ml" / "evaluation" / "v671" / "trial_ledger.jsonl"
@@ -501,10 +504,41 @@ def cmd_lab(args: argparse.Namespace) -> int:
         return _fail(f"aq lab {command}: {error}")
 
 
+def _lab_compute(args: argparse.Namespace) -> compute_lib.ComputeOptions | None:
+    """The run's compute options (flags, else the profile file), or None when they are the defaults: the lab then trains as its spec says."""
+    options = compute_lib.options_from_args(args)
+    return None if options.is_default() else options
+
+
+@contextlib.contextmanager
+def _thread_environment(options: compute_lib.ComputeOptions | None, jobs: int):
+    """Worker processes inherit the BLAS thread variables of the moment they are started: split the cores among `jobs` workers around the pool."""
+    changes = compute_lib.compute_env(options or compute_lib.ComputeOptions(), {}, jobs=jobs) if jobs > 1 else {}
+    saved = {name: os.environ.get(name) for name in changes}
+    os.environ.update(changes)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def _lab_command(command: str, args: argparse.Namespace, lab_dir: Path) -> int:
     from lab import model_templates, run_evaluation, run_registry, trainer
 
     project_ledger = PROJECT_LEDGER if getattr(args, "project_ledger", False) else None
+    try:
+        compute = _lab_compute(args) if command in ("train", "sweep", "ablate", "seeds") else None
+    except ValueError as error:
+        return _fail(str(error), dev.EXIT_USAGE)
+    jobs = getattr(args, "jobs", None)
+    jobs = 1 if jobs is None else jobs
+    if jobs < 1:
+        return _fail("--jobs must be 1 or more", dev.EXIT_USAGE)
+    worker = functools.partial(trainer.train_point, project_ledger=project_ledger, compute=compute.as_dict() if compute else None)
     if command == "new":
         written = model_templates.new_model(lab_dir, args.name, args.template, force=args.force)
         print("wrote " + ", ".join(written))
@@ -515,7 +549,7 @@ def _lab_command(command: str, args: argparse.Namespace, lab_dir: Path) -> int:
             return train_production(args, lab_dir)
         seeds = [int(part) for part in args.seeds.split(",")] if args.seeds else None
         record = trainer.train_run(lab_dir, args.model, overrides=_overrides(args.set), seeds=seeds, folds=args.folds, resume=args.resume, dry_run=args.dry_run,
-                                   project_ledger=project_ledger, project_config=ROOT_DIR / "config.json" if args.project_ledger else None)
+                                   project_ledger=project_ledger, project_config=ROOT_DIR / "config.json" if args.project_ledger else None, compute=compute)
         if record.get("dry_run"):
             dev.emit(record, args.json, lambda data: "\n".join(f"{key}: {value}" for key, value in data.items() if key != "dry_run"))
             return dev.EXIT_OK
@@ -563,8 +597,10 @@ def _lab_command(command: str, args: argparse.Namespace, lab_dir: Path) -> int:
         from lab import sweep
 
         grid = sweep.parse_grid(args.grid)
-        state = sweep.run_sweep(lab_dir, args.model, grid, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, **kw),
-                                random_k=args.random, seed=args.seed, max_trials=args.max_trials, trials_now=trainer.ledger_count(lab_dir, project_ledger))
+        with _thread_environment(compute, jobs):
+            state = sweep.run_sweep(lab_dir, args.model, grid, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, compute=compute, **kw),
+                                    random_k=args.random, seed=args.seed, max_trials=args.max_trials, trials_now=trainer.ledger_count(lab_dir, project_ledger),
+                                    jobs=jobs, worker=worker)
         dev.emit(state, args.json, lambda data: "\n".join([f"{len(data['points'])} points; PBO {(data.get('pbo') or {}).get('value')}"]
                  + [f"  {item['status']:<9} IC {item['oof_ic']}  {item['point']}" for item in data["points"]]
                  + [f"best: {data['best']['point']} (IC {data['best']['oof_ic']})" if data.get("best") else "no finished point"]))
@@ -578,11 +614,13 @@ def _lab_command(command: str, args: argparse.Namespace, lab_dir: Path) -> int:
                  + explain.render_mapping("by group", data["groups"]) + "\n" + explain.render_mapping("each feature's own IC", data["feature_ic"]))
         return dev.EXIT_OK
     if command == "ablate":
-        report = explain.ablate_run(lab_dir, run_dir, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, **kw))
+        with _thread_environment(compute, jobs):
+            report = explain.ablate_run(lab_dir, run_dir, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, compute=compute, **kw),
+                                        jobs=jobs, worker=worker)
         dev.emit(report, args.json, lambda data: f"base IC {data['base_oof_ic']}\n" + "\n".join(f"  without {group}: IC {row['oof_ic']} (change {row['change']})" for group, row in data["groups"].items()))
         return dev.EXIT_OK
     if command == "seeds":
-        report = explain.seed_stability(lab_dir, run_dir, seeds=args.seeds, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, **kw))
+        report = explain.seed_stability(lab_dir, run_dir, seeds=args.seeds, train=lambda lab, model, **kw: trainer.train_run(lab, model, project_ledger=project_ledger, compute=compute, **kw))
         dev.emit(report, args.json, lambda data: f"{data['seeds']} seeds: IC mean {data['mean']}, std {data['std']}, range {data['range']}" + (" UNSTABLE" if data["unstable"] else ""))
         return dev.EXIT_OK
     from lab import model_export
@@ -631,7 +669,8 @@ def train_production(args: argparse.Namespace, lab_dir: Path) -> int:
     dataset_path = getattr(args, "production_dataset", None)
     command = [sys.executable, trainer_script, "--version-id", version, "--seed", str(seed), "--memory-profile", args.memory_profile,
                *(["--ranking-objective", args.objective] if args.objective else []), *(["--resume"] if args.resume and trainer_script == "train_sequence.py" else []),
-               *(["--config-path", str(config_path)] if config_path else []), *(["--dataset-path", str(dataset_path)] if dataset_path else [])]
+               *(["--config-path", str(config_path)] if config_path else []), *(["--dataset-path", str(dataset_path)] if dataset_path else []),
+               *compute_lib.compute_argv(compute_lib.options_from_args(args))]
     if args.dry_run:
         print(" ".join(command))
         return dev.EXIT_OK
@@ -1259,7 +1298,8 @@ def register(subparsers) -> None:
     new.add_argument("--template", required=True, choices=["mlp", "multitask", "tcn", "linear", "moe"], help="mlp, multitask, tcn, moe (production networks; moe: rank heads as a mixture of experts) or linear (numpy)")
     new.add_argument("--force", action="store_true", help="Overwrite an existing model folder")
     train = lab_parser("train", "Train a model per seed; record the run, its out-of-sample scores, weights, pins and one ledger trial per seed",
-                       "aq lab train m1", "aq lab train m1 --seeds 1,2,3 --folds annual", "aq lab train m1 --set train.lr=3e-4 --dry-run")
+                       "aq lab train m1", "aq lab train m1 --seeds 1,2,3 --folds annual", "aq lab train m1 --set train.lr=3e-4 --dry-run",
+                       "aq lab train m1 --device cuda --precision bf16 --resident-data")
     train.add_argument("model")
     train.add_argument("--seeds", default=None, help="Comma list (default: the config's)")
     train.add_argument("--folds", default="split", choices=["split", "annual"], help="split: train/validation/backtest; annual: an expanding walk-forward by year")
@@ -1271,8 +1311,9 @@ def register(subparsers) -> None:
     train.add_argument("--queue", default=None, metavar="NAME", help="Append this lab run to queue NAME instead of running it now (aq queue run NAME --detach)")
     train.add_argument("--production-dataset", default=None, metavar="PATH", help="With --engine production: train on this dataset instead of ml/datasets/full_dataset.csv")
     train.add_argument("--objective", default=None, help="With --engine production: the ranking objective")
-    train.add_argument("--memory-profile", default="standard", choices=["standard", "low"], help="With --engine production: the trainer's profile")
+    train.add_argument("--memory-profile", default="standard", choices=["standard", "low", "high"], help="With --engine production: the trainer's profile")
     train.add_argument("--project-ledger", action="store_true", help="Also count the trials in the project's ledger and seal the project's holdout window")
+    compute_lib.add_compute_arguments(train)
     dev.add_dry_run_flag(train)
     dev.add_json_flag(train)
     runs = lab_parser("runs", "Every run, newest first: status, model, IC with its seed spread, N", "aq lab runs --json")
@@ -1300,13 +1341,16 @@ def register(subparsers) -> None:
     card.add_argument("run")
     card.add_argument("--out", default=None, help="Default: the run's MODEL_CARD.md")
     sweep = lab_parser("sweep", "Train every grid point (each a counted trial, failures too), resumable, then the sweep's PBO",
-                       'aq lab sweep m1 --grid "lr=1e-3,3e-4 hidden=[64],[128]"', 'aq lab sweep m1 --grid "dropout=0,0.1,0.2" --random 2 --max-trials 50')
+                       'aq lab sweep m1 --grid "lr=1e-3,3e-4 hidden=[64],[128]"', 'aq lab sweep m1 --grid "dropout=0,0.1,0.2" --random 2 --max-trials 50',
+                       'aq lab sweep m1 --grid "lr=1e-3,3e-4" --jobs 4 --threads 4')
     sweep.add_argument("model")
     sweep.add_argument("--grid", required=True, help="Space-separated key=v1,v2 items")
     sweep.add_argument("--random", type=int, default=None, metavar="K", help="Only K points drawn at random")
     sweep.add_argument("--seed", type=int, default=7, help="The draw's seed (default 7)")
     sweep.add_argument("--max-trials", type=int, default=None, help="Refuse a sweep that would push N past this")
     sweep.add_argument("--project-ledger", action="store_true", help="Also count the trials in the project's ledger")
+    sweep.add_argument("--jobs", type=int, default=None, metavar="N", help="Train up to N points at once on worker processes (the result equals the sequential sweep's)")
+    compute_lib.add_compute_arguments(sweep)
     dev.add_json_flag(sweep)
     for name, help_text, example in (("explain", "Out-of-sample permutation importance per feature and group, and each feature's own IC", "aq lab explain latest"),
                                      ("ablate", "Retrain without each feature group; the IC each group carries", "aq lab ablate latest"),
@@ -1317,6 +1361,9 @@ def register(subparsers) -> None:
             sub.add_argument("--seeds", type=int, default=5, help="How many seeds (default 5)")
         if name != "explain":
             sub.add_argument("--project-ledger", action="store_true", help="Also count the trials in the project's ledger")
+            compute_lib.add_compute_arguments(sub)
+        if name == "ablate":
+            sub.add_argument("--jobs", type=int, default=None, metavar="N", help="Retrain up to N groups at once on worker processes")
         dev.add_json_flag(sub)
     export = lab_parser("export", "Package a run as an aq models zip (numpy forward pass, no torch to score it)", "aq lab export latest --name my-model")
     export.add_argument("run")

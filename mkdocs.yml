@@ -65,6 +65,7 @@ nav:
       - Hello world: getting-started/hello-world.md
       - The dashboard: getting-started/dashboard.md
       - Train on a small machine: getting-started/train-small-machine.md
+      - A new machine: getting-started/new-machine.md
   - Tutorials:
       - Hello world: tutorials/00_hello_world.ipynb
       - Signal evaluation: tutorials/01_signal_evaluation.ipynb
@@ -82,6 +83,7 @@ nav:
       - Research cycle: guide/research-cycle.md
       - Models: guide/models.md
       - Model lab: guide/model-lab.md
+      - Training performance: guide/training-performance.md
       - Your own pipeline: guide/your-own-pipeline.md
       - Safety: guide/safety.md
   - Live trading:

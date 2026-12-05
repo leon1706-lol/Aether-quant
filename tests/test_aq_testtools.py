@@ -231,4 +231,4 @@ def test_bench_exports_prefer_ml_then_an_installed_example(tmp_path, monkeypatch
 def test_register_adds_bench():
     import aq_cli
 
-    assert dev._subparsers_of(dev._subparsers_of(aq_cli.build_parser())["bench"]).keys() == {"run", "baseline", "compare"}
+    assert dev._subparsers_of(dev._subparsers_of(aq_cli.build_parser())["bench"]).keys() == {"run", "baseline", "compare", "train"}

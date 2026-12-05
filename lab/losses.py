@@ -374,7 +374,7 @@ def add_rank_label_noise(
         if int(finite.sum()) < 2:
             continue
         values = target[finite]
-        noise = torch.randn(target.shape, generator=generator, dtype=target.dtype) * (float(values.std()) * noise_std)
+        noise = (torch.randn(target.shape, generator=generator, dtype=target.dtype) * (float(values.std()) * noise_std)).to(target.device)
         noisy[name] = torch.where(finite, (target + noise).clamp(float(values.min()), float(values.max())), target)
     return noisy
 

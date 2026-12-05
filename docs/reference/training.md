@@ -1,33 +1,51 @@
 # aether_quant.training
 
-Training without the training stack: splits, purges, purged folds, yearly windows, ranked inputs, the walk-forward linear model, signal recipes, and what the models could know. Also training on a small machine (V6.6.10): memory profiles and their estimate, lazy sequence windows, a float32 chunked reader and the process's peak memory, and resumable runs: a run folder with its record and finished steps, the run to continue, and the list of runs.
+Training without the training stack: splits, purges, purged folds, yearly windows, ranked inputs, the walk-forward linear model, signal recipes, and what the models could know. Also training on a small machine (V6.6.10): memory profiles and their estimate, lazy sequence windows, a float32 chunked reader and the process's peak memory, and resumable runs: a run folder with its record and finished steps, the run to continue, and the list of runs. Also training on a workstation (V6.7.3): the opt-in compute options (device, precision, threads, compile, resident data), their flags and profile file, an ordered parallel map, a file lock, a dataset cache and a training benchmark on synthetic data.
 
 ::: aether_quant.training
     options:
       members:
+        - Amp
+        - BenchConfig
+        - ComputeOptions
         - MemoryProfile
+        - Outcome
+        - add_compute_arguments
         - annual_windows
+        - apply_compute
         - assign_split
         - assign_split_series
         - audit_trial_ids
         - build_table
         - centred_label
+        - clear_compute_profile
+        - clear_dataset_cache
+        - compute_argv
+        - compute_env
+        - compute_record
         - done_steps
         - estimate_peak_gb
+        - exclusive_lock
         - fama_macbeth_ridge
         - feature_group_ic
         - find_resumable
         - fundamental_coverage
         - gather_windows
+        - gather_windows_torch
         - group_table
         - is_finished
         - list_runs
+        - load_checkpoint
         - load_queue
+        - loader_kwargs
         - log_peak
         - mark_done
+        - maybe_compile
         - memory_profile
         - monthly_slope
+        - options_from_args
         - pid_alive
+        - place
         - process_memory_mb
         - profile_summary
         - purge_label_overlap
@@ -40,13 +58,22 @@ Training without the training stack: splits, purges, purged folds, yearly window
         - queue_runner_pid
         - queue_summary
         - rank_inputs
+        - read_cached_dataset
+        - read_compute_profile
         - read_csv_float32
         - read_queue_commands
         - render_runs
         - residualise_signal
+        - resolve_device
+        - run_ordered
         - run_queue
+        - run_train_bench
         - save_queue
         - sequence_window_index
+        - standard_matrix
         - start_queue_detached
         - start_record
+        - to_cpu
         - update_record
+        - with_profile
+        - write_compute_profile

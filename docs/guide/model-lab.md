@@ -115,3 +115,7 @@ In a checkout of Aether Quant with its private `ml/` folder:
 - `aq cycle retrain --procedure stack --config-overlay patch.json` retrains the whole stack with a JSON merge patch on `config.json`, and `aq cycle retrain --verify RUN_ID` lists any walk-forward window that lacks a trainer's model.
 - `--project-ledger` counts the trials in the project's ledger as well, and seals the project's holdout window (`config.json`).
 - `aq trials count` prints the project's N, and `aq trials dsr` prints the Sharpe a new candidate must beat.
+
+## Faster training
+
+`aq lab train`, `sweep`, `ablate` and `seeds` take the opt-in compute flags (`--device cuda`, `--precision bf16`, `--resident-data`, `--threads`, `--compile`), and `sweep` and `ablate` take `--jobs N` to run points in parallel. `train.device` in a model's config is `cpu`, `cuda` or `auto`. With none of them a run is unchanged. See [Training performance](training-performance.md).

@@ -3,7 +3,8 @@
 The OpenSSF Scorecard counts a pip install as pinned only with `--require-hashes` (or a wheel file, or `--no-deps -e .`).
 Each profile `requirements/lock/<name>.in` compiles with uv into `<name>.txt`: exact pins, a sha256 for every file, one
 universal resolution for CPython 3.11 on Linux and Windows (the CI interpreter). The `ci` and `runtime` profiles take
-torch from the CPU index, so neither OS pulls the CUDA wheels.
+torch from the CPU index, so neither OS pulls the CUDA wheels. The `gpu` profile (V6.7.3) is the workstation's install: one
+platform (Windows, CPython 3.14) and torch from the CUDA index.
 
     python scripts/lock_requirements.py                    # every profile
     python scripts/lock_requirements.py --profile ci       # one (repeatable)
@@ -31,7 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK_DIR = ROOT / "requirements" / "lock"
 PYTHON_VERSION = "3.11"
 CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+CUDA_INDEX = "https://download.pytorch.org/whl/cu132"
 PYPI_INDEX = "https://pypi.org/simple"
+WINDOWS_PLATFORM = "x86_64-pc-windows-msvc"
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,13 @@ class ProfileSpec:
     name: str
     torch_cpu: bool = False
     python_version: str = PYTHON_VERSION
+    torch_index: str | None = None
+    platform: str | None = None
+
+    @property
+    def index(self) -> str | None:
+        """The index torch comes from, or None for PyPI's."""
+        return CPU_INDEX if self.torch_cpu else self.torch_index
 
     @property
     def in_path(self) -> Path:
@@ -66,6 +76,7 @@ PROFILES: dict[str, ProfileSpec] = {
         ProfileSpec("sanitize"),
         ProfileSpec("sbom"),
         ProfileSpec("compat", python_version="3.10"),
+        ProfileSpec("gpu", torch_index=CUDA_INDEX, platform=WINDOWS_PLATFORM, python_version="3.14"),
     )
 }
 
@@ -76,15 +87,15 @@ def header(profile: ProfileSpec) -> str:
 
 def build_command(profile: ProfileSpec, *, uv: str = "uv", upgrade: Sequence[str] = ()) -> list[str]:
     command = [
-        uv, "pip", "compile", str(profile.in_path), "--universal", "--python-version", profile.python_version,
-        "--generate-hashes", "--no-header", "--quiet", "-o", str(profile.out_path),
+        uv, "pip", "compile", str(profile.in_path), *(["--python-platform", profile.platform] if profile.platform else ["--universal"]),
+        "--python-version", profile.python_version, "--generate-hashes", "--no-header", "--quiet", "-o", str(profile.out_path),
     ]
     for package in upgrade:
         command += ["--upgrade-package", package]
-    if profile.torch_cpu:
-        # the +cpu wheels exist only on the CPU index, so the file carries both index lines for pip; the hashes make the
-        # second index safe (a same-named upload elsewhere can't match them)
-        command += ["--index-url", CPU_INDEX, "--extra-index-url", PYPI_INDEX, "--index-strategy", "unsafe-best-match", "--emit-index-url"]
+    if profile.index:
+        # the +cpu and +cuXXX wheels exist only on torch's own index, so the file carries both index lines for pip; the hashes make
+        # the second index safe (a same-named upload elsewhere can't match them)
+        command += ["--index-url", profile.index, "--extra-index-url", PYPI_INDEX, "--index-strategy", "unsafe-best-match", "--emit-index-url"]
     return command
 
 

@@ -22,7 +22,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "data": {"dataset": "data/dataset.csv", "features": "all", "target": "target_rank_20d", "heads": ["rank_20d"]},
     "train": {"loss": "soft_spearman", "temperature": 0.1, "epochs": 30, "batch_dates": 16, "lr": 1e-3, "weight_decay": 1e-4, "optimizer": "adamw",
               "lr_schedule": "none", "patience": 5, "swa": "none", "swa_half_width": 2,
-              "early_stop_smoothing_epochs": 1, "min_best_epoch": 0, "seeds": [7], "memory_profile": "standard", "device": "auto", "max_trials": 0},
+              "early_stop_smoothing_epochs": 1, "min_best_epoch": 0, "seeds": [7], "memory_profile": "standard", "device": "cpu", "max_trials": 0},
     "eval": {"horizons": [5, 20], "cost_bps": 10.0, "top_n": 0, "min_names": 3},
 }
 
@@ -59,8 +59,10 @@ def validate(spec: Mapping[str, Any]) -> list[str]:
             problems.append(f"train.{key} must be a positive integer")
     if not data["target"].startswith("target_"):
         problems.append("data.target must name a target_* column, e.g. target_rank_20d")
-    if train["memory_profile"] not in ("standard", "low"):
-        problems.append("train.memory_profile must be standard or low")
+    if train["memory_profile"] not in ("standard", "low", "high"):
+        problems.append("train.memory_profile must be standard, low or high")
+    if train["device"] not in ("cpu", "cuda", "auto"):
+        problems.append(f"train.device must be cpu, cuda or auto, not {train['device']!r}")
     if train["optimizer"] not in OPTIMIZERS:
         problems.append(f"train.optimizer must be one of {', '.join(OPTIMIZERS)}, not {train['optimizer']!r}")
     if train["swa"] not in SWA_MODES:

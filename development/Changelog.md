@@ -1,6 +1,6 @@
 # Changelog
 
-What each phase built and why, oldest first (the newest phase is <!--fact:changelog.latest-->V6.7.2<!--/fact-->, and `README.md` has the current status). The evidence lives in [`Problems.md`](Problems.md); entries describe what was true at the time. Full text of older phases: [`backups/`](backups/README.md).
+What each phase built and why, oldest first (the newest phase is <!--fact:changelog.latest-->V6.7.3<!--/fact-->, and `README.md` has the current status). The evidence lives in [`Problems.md`](Problems.md); entries describe what was true at the time. Full text of older phases: [`backups/`](backups/README.md).
 
 ## V1 — Finished
 
@@ -1069,3 +1069,16 @@ What each phase built and why, oldest first (the newest phase is <!--fact:change
 - **CI repaired after V6.7.2.1 (#440, #441, #442).** The axiom check now names a theorem by the namespace it stands in (StackRules' second namespace failed the Formal proofs job), `aq queue add NAME -- COMMAND` keeps the command whole on Python 3.11 as on 3.14 (python-tests and the cli matrix failed there), and `aq ci logs` no longer dies on a UTF-8 byte in gh's log.
 - **`aq check` runs its gates from PowerShell (#443).** It had picked Windows' WSL launcher as its shell and silently ran nothing outside Git Bash; it now uses Git for Windows' own sh.
 
+
+## Phase V6.7.3 — Ready for the workstation
+
+- **GPU training, opt in everywhere (#444).** `--device cpu|cuda|auto`, `--precision fp32|tf32|bf16|fp16`, `--resident-data`, `--threads`, `--interop-threads`, `--workers`, `--pin-memory`, `--compile`, `--cudnn-benchmark`, `--deterministic` and `--dataset-cache` on `aq train`, `aq cycle retrain`, `aq lab train|sweep|ablate|seeds` and `aq bench train`. Every device branch lives in `retraining/compute.py` behind an injectable torch; the default stays CPU and float32, and the golden hash of every trainer's output is unchanged with no flag.
+- **A compute record, not a guess.** A run that uses any option writes `metrics.compute` (device, precision, torch and CUDA versions, the GPU, whether compile fell back); with none the metrics are as before. Flags mean the defaults plus the flags, else `~/.aq/compute.json` (`aq hardware profile`), else the defaults, and a parent hands its full option set to its trainers.
+- **The `high` memory profile and a dataset cache.** Whole-file reads, lazy windows in one matrix that can sit in VRAM, and a parquet cache in `ml/cache/datasets/` (16 GB). The low profile refuses a flagged cache or resident copy.
+- **Parallel windows, points and ablations.** `aq train --walk-forward --window-jobs N`, `aq cycle retrain --jobs N`, `aq lab sweep|ablate --jobs N`; their results equal a sequential run's, a failed window leaves a `.failed` marker and the others finish, and the RAM preflight multiplies by N. The trial ledger takes a cross-process lock (#449). `aq test --workers N` replaces `-n auto` on many cores (#448).
+- **`aq hardware`, `aq bench train`.** `show` detects the machine and its class; `verify` is the arrival proof (CUDA, arch list, matmul, bf16, one training per device with the IC compared, compile, a GPU-to-CPU checkpoint) and `--cpu-only` proves the plumbing anywhere; `profile` writes the default. `aq doctor` gained the GPU, torch build, profile and Docker memory checks. #445 and #446 (checkpoints load on any device; CUDA random state) are fixed in code and stay partial until `verify` passes on the GPU.
+- **`aq migrate export|import|verify`.** A git bundle, every gitignored file, the vault, `~/.aq` and Claude Code's memory with a sha256 per file; import checks every hash before writing and gives the memory the new path's project key; secrets move only with `--include-secrets`.
+- **`scripts/new_pc_setup.ps1` and the GPU lock.** `-Check`, `-InstallTools` (winget; no license is accepted for you) and `-Project` (clone or bundle, `.venv` on Python 3.14, `requirements/lock/gpu.txt` with torch 2.15.0+cu132, hooks, doctor). The newest CPython the locks support is 3.14: `aether-vault` has no cp315 wheel yet. CI gained `python-newest` (the suite on 3.14 from the gpu lock).
+- **Rules keyed on the machine (#450).** AGENTS.md, the RUNBOOK, `development/infrastructure.md` ("Workstation") and the docs say what to do by the class `aq doctor` reports, and `docs/getting-started/new-machine.md` and `docs/guide/training-performance.md` are new.
+- **Smaller fixes.** The lab validates `train.device` and defaults it to `cpu` (#447); `torch.compile` failures fall back to eager and are recorded. `aq lab seeds` takes the compute flags but no `--jobs`, because its seeds are one run record.
+- **Hosts.** The 4 GB dev PC only; no Codespace on at any time (`aq codespace list` at the start and end). Nothing here ran on a GPU: the CUDA paths are proved with fakes and a CPU alias device, and `aq hardware verify` on the new machine is the real proof.

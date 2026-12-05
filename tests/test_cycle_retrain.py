@@ -464,7 +464,7 @@ def test_the_estimate_reads_the_dataset_shape_and_prints_each_profile(tmp_path, 
     dataset = tmp_path / "ml" / "datasets" / "full_dataset.csv"
     dataset.write_text("a,b,c\n1,2,3\n4,5,6\n", encoding="utf-8")
     report = cycle_retrain.memory_estimate(dataset, config)
-    assert report["rows"] == 2 and report["columns"] == 3 and report["features"] == 3 and set(report["estimated_peak_gb"]) == {"standard", "low"}
+    assert report["rows"] == 2 and report["columns"] == 3 and report["features"] == 3 and set(report["estimated_peak_gb"]) == {"standard", "low", "high"} and "jobs" not in report
     (tmp_path / "ml" / "feature_schema.json").write_text(json.dumps({"model_input_names": ["a", "b"]}), encoding="utf-8")
     assert cycle_retrain.memory_estimate(dataset, config)["features"] == 2
     monkeypatch.setattr(cycle_retrain, "ROOT", tmp_path)
@@ -486,7 +486,7 @@ def test_a_low_profile_run_reaches_the_preflight_and_the_stack_actions(tmp_path,
 
     monkeypatch.setattr(cycle_retrain, "stack_actions", actions)
     assert main(["--host", "local", "--procedure", "stack", "--run-id", "rL", "--memory-profile", "low"]) == 0
-    assert seen["preflight"] == {"min_gb": None, "profile": "low"} and seen["actions"]["profile"] == "low"
+    assert seen["preflight"] == {"min_gb": None, "profile": "low", "jobs": 1} and seen["actions"]["profile"] == "low"
     assert '"memory_profile": "low"' in capsys.readouterr().out
 
 
@@ -654,7 +654,7 @@ def test_the_estimate_reads_the_overlaid_config(tmp_path, monkeypatch, capsys):
     patch = tmp_path / "patch.json"
     patch.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"window_size": 60}}}}), encoding="utf-8")
     seen = {}
-    monkeypatch.setattr(cycle_retrain, "memory_estimate", lambda dataset, config: seen.setdefault("window", json.loads(config.read_text(encoding="utf-8"))) and {"ok": 1})
+    monkeypatch.setattr(cycle_retrain, "memory_estimate", lambda dataset, config, jobs=1: seen.setdefault("window", json.loads(config.read_text(encoding="utf-8"))) and {"ok": 1})
     assert main(["--estimate", "--config-overlay", str(patch)]) == 0
     assert seen["window"]["phase_v2"]["retraining"]["sequence_training"]["window_size"] == 60
 
@@ -687,3 +687,90 @@ def test_verify_lists_the_windows_with_a_failed_or_missing_trainer(tmp_path, mon
     (versions / "window_4" / "sequence_model.json").write_text("{}", encoding="utf-8")
     (versions / "window_10" / "train_multitask.failed").unlink()
     assert main(["--verify", "r1"]) == 0
+
+
+# V6.7.3: compute options and parallel windows ------------------------------------------------------------------
+
+
+def test_the_stack_plan_carries_the_compute_flags_to_each_trainer_and_the_window_jobs_to_the_walk_forward():
+    from evaluation.research_cycle import stack_plan
+
+    plain = dict(stack_plan(PROCEDURES["stack"], run_id="r1", python="py"))
+    flagged = dict(stack_plan(PROCEDURES["stack"], run_id="r1", python="py", compute=["--device", "cpu", "--precision", "bf16"], window_jobs=3))
+    for stage in ("dataset", "multitask", "sequence", "gating", "walk_forward"):
+        assert "--precision" in flagged[stage] and "--device" in flagged[stage] and "--device" not in plain[stage], stage
+    assert flagged["walk_forward"][flagged["walk_forward"].index("--window-jobs") + 1] == "3" and "--window-jobs" not in plain["walk_forward"]
+    assert flagged["scores"] == plain["scores"] and flagged["parity_audit"] == plain["parity_audit"]
+
+
+def test_ram_preflight_needs_the_profile_minimum_once_per_job():
+    from evaluation.research_cycle import MIN_RAM_GB, ram_preflight
+
+    gb = 1 << 30
+    assert ram_preflight("local", total_bytes=40 * gb, profile="high", jobs=2)["min_gb"] == MIN_RAM_GB["high"] * 2
+    assert ram_preflight("local", total_bytes=20 * gb, profile="high", jobs=2)["ok"] is False
+    assert ram_preflight("local", total_bytes=20 * gb, profile="high", jobs=2, min_gb=10)["min_gb"] == 10, "an explicit figure is the whole requirement"
+    assert ram_preflight("local", total_bytes=40 * gb, profile="standard")["min_gb"] == MIN_RAM_GB["standard"]
+
+
+def test_the_estimate_adds_the_total_for_several_windows_at_once(tmp_path):
+    import cycle_retrain
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"phase_v2": {"retraining": {"sequence_training": {"window_size": 30}}}}), encoding="utf-8")
+    dataset = tmp_path / "ml" / "datasets" / "full_dataset.csv"
+    dataset.parent.mkdir(parents=True)
+    dataset.write_text("a,b,c\n1,2,3\n4,5,6\n", encoding="utf-8")
+    report = cycle_retrain.memory_estimate(dataset, config, jobs=3)
+    assert report["jobs"] == 3 and report["estimated_total_gb"]["low"] == round(report["estimated_peak_gb"]["low"] * 3, 2)
+
+
+def test_a_run_records_its_compute_options_and_a_resume_keeps_them_unless_a_flag_overrides(tmp_path, monkeypatch):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "ram_preflight", lambda host, **kwargs: {"ok": True, "reason": "fits"})
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path)
+    seen = {}
+    monkeypatch.setattr(cycle_retrain, "stack_actions", lambda *args, **kwargs: seen.update(kwargs) or {})
+    monkeypatch.setattr(cycle_retrain, "run_stages", lambda stages, acts, state_path: None)
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rC", "--device", "cpu", "--precision", "bf16", "--threads", "2", "--jobs", "2"]) == 0
+    assert seen["compute"][:4] == ["--device", "cpu", "--precision", "bf16"] and seen["window_jobs"] == 2 and seen["env"]["OMP_NUM_THREADS"] == "2"
+    record = json.loads((tmp_path / "retrain_rC" / "resume.json").read_text(encoding="utf-8"))
+    assert record["compute"]["precision"] == "bf16" and record["jobs"] == 2
+    assert main(["--resume"]) == 0 and seen["compute"][2:4] == ["--precision", "bf16"] and seen["window_jobs"] == 2
+    assert main(["--resume", "--precision", "fp32"]) == 0 and seen["compute"][2:4] == ["--precision", "fp32"]
+    assert main(["--resume", "--jobs", "1"]) == 0 and seen["window_jobs"] == 1
+
+
+def test_a_default_run_records_no_compute_and_adds_nothing_to_the_plan(tmp_path, monkeypatch):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "ram_preflight", lambda host, **kwargs: {"ok": True, "reason": "fits"})
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path)
+    seen = {}
+    monkeypatch.setattr(cycle_retrain, "stack_actions", lambda *args, **kwargs: seen.update(kwargs) or {})
+    monkeypatch.setattr(cycle_retrain, "run_stages", lambda stages, acts, state_path: None)
+    assert main(["--host", "local", "--procedure", "stack", "--run-id", "rD"]) == 0
+    assert seen["compute"] == [] and seen["window_jobs"] == 1 and seen["env"] is None
+    assert json.loads((tmp_path / "retrain_rD" / "resume.json").read_text(encoding="utf-8"))["compute"] is None
+
+
+def test_bad_compute_options_are_a_usage_error_and_a_codespace_takes_none(tmp_path, monkeypatch, capsys):
+    import cycle_retrain
+
+    monkeypatch.setattr(cycle_retrain, "STATE_ROOT", tmp_path)
+    for argv, message in ((["--host", "local", "--procedure", "stack", "--jobs", "0"], "--jobs must be 1 or more"),
+                          (["--host", "local", "--procedure", "stack", "--device", "cpu", "--precision", "fp16"], "fp16"),
+                          (["--host", "codespace", "--procedure", "stack", "--jobs", "2"], "for --host local")):
+        with pytest.raises(SystemExit) as stop:
+            main(argv)
+        assert stop.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_the_smoke_plan_check_passes_the_compute_flags_to_the_trainers_help_check(monkeypatch, capsys):
+    import cycle_retrain
+
+    seen = {}
+    monkeypatch.setattr(cycle_retrain, "validate_plan_flags", lambda plan, runner: seen.setdefault("plan", plan) and [])
+    assert main(["--host", "local", "--procedure", "stack", "--smoke", "--device", "cpu", "--precision", "bf16"]) == 0
+    assert any(command and "--precision" in command for _, command in seen["plan"])

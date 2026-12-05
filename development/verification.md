@@ -81,6 +81,7 @@ Every way this project is verified, and when each one is required. The table is 
 | `ci:subsystem-matrix` | `CI: aq test --<bucket> for each of 15 buckets` | each bucket stands alone | CI | 2 min each | GitHub Actions | every push |
 | `ci:wheel-smoke` | `CI: build and install the wheel outside the checkout` | the package works installed | CI | 1 min | GitHub Actions | every push |
 | `ci:python-compat` | `CI: byte-compile and vermin on Python 3.10` | the floor in requires-python holds | CI | 1 min | GitHub Actions | every push |
+| `ci:python-newest` | `CI: the suite on Python 3.14 from the gpu lock (Windows)` | the newest Python the locks support runs the whole suite | CI | 15 min | GitHub Actions | every push |
 | `ci:docker-checks` | `CI: hadolint, compose config, dashboard build and smoke, trivy` | the Dockerfiles lint, the compose files parse, the dashboard image serves and has no fixable critical CVE | CI | 6 min | GitHub Actions | every push |
 | `ci:lite-install` | `CI: the wheel in a clean venv with no extras` | the light install imports every facade and runs aq hello --offline | CI | 2 min | GitHub Actions | every push |
 | `ci:typecheck` | `CI: scripts/type_completeness.py (pyright advisory)` | the public API stays fully annotated | CI | 1 min | GitHub Actions | every push |

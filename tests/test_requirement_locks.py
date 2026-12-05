@@ -80,6 +80,7 @@ def test_the_profiles_match_the_generator():
     assert set(lock_requirements.PROFILES) == set(PROFILES)
     assert {name for name, spec in lock_requirements.PROFILES.items() if spec.torch_cpu} == {"ci", "runtime"}
     assert lock_requirements.PROFILES["compat"].python_version == "3.10"
+    assert {name for name, spec in lock_requirements.PROFILES.items() if spec.torch_index} == {"gpu"}
 
 
 def test_a_pin_for_another_environment_is_not_judged_by_this_one(tmp_path, monkeypatch):

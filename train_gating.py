@@ -63,6 +63,8 @@ from evaluation.dataset_io import read_dataset_rows
 from inference import run_exported_model
 from moe.gating import EXPERT_NAMES, GATING_MODEL_FEATURE_KEYS, build_gating_decision, build_gating_model_features
 from regime import build_market_regime_vector
+from retraining.compute import Amp, add_compute_arguments, apply_compute, compute_record, loader_kwargs, maybe_compile, options_from_args, to_cpu, with_profile
+from retraining.dataset_cache import read_dataset
 from retraining.slicing import PROFILES, log_peak, memory_profile
 from train import (
     AetherNet,
@@ -93,6 +95,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset-path", type=str, default=str(DATASET_PATH))
     parser.add_argument("--memory-profile", choices=sorted(PROFILES), default="standard", help="standard (default) or low: read only the validation and backtest rows")
     parser.add_argument("--log-peak-memory", type=str, default=None, help="append this run's peak memory to this JSONL file")
+    add_compute_arguments(parser)
     return parser.parse_args()
 
 
@@ -247,6 +250,8 @@ def main() -> int:
         threshold_max = float(training_config.get("threshold_search_max", 0.65))
         threshold_steps = int(training_config.get("threshold_search_steps", 61))
         seed = int(training_config.get("seed", 42))
+        compute_options = with_profile(options_from_args(args), memory_profile(args.memory_profile))
+        device_name = apply_compute(compute_options)  # a GPU that is not there fails here, before anything is read
 
         if not FEATURE_SCHEMA_PATH.exists() or not EXPERT_TRAINING_METRICS_PATH.exists():
             LOGGER.info("train_gating: missing feature schema or expert training metrics - skipping.")
@@ -270,6 +275,8 @@ def main() -> int:
         if args.memory_profile == "low":
             # only the two splits the gate replays, in chunks; the values are a plain read's (V6.6.10)
             dataset = read_dataset_rows(dataset_path, split=("validation", "backtest"), chunk_rows=memory_profile("low").read_chunk_rows)
+        elif compute_options.dataset_cache:
+            dataset = read_dataset(dataset_path, cache=True)
         else:
             dataset = pd.read_csv(dataset_path)
 
@@ -301,7 +308,7 @@ def main() -> int:
         backtest_gating_frame = rows_to_frame(backtest_rows, backtest_labels)
         fit_frame, early_stop_frame = shuffle_split(full_train_frame, holdout_fraction, seed)
 
-        device = torch.device("cpu")
+        device = torch.device(device_name)
         feature_names = list(GATING_MODEL_FEATURE_KEYS)
 
         fit_features, fit_targets = frame_to_tensors(fit_frame, feature_names)
@@ -313,6 +320,7 @@ def main() -> int:
             TensorDataset(fit_features, fit_targets),
             batch_size=batch_size,
             shuffle=True,
+            **loader_kwargs(compute_options, device_name),
         )
 
         model = AetherNet(
@@ -328,6 +336,10 @@ def main() -> int:
         negative_count = max(float(len(fit_frame) - fit_frame["target_direction"].sum()), 1.0)
         pos_weight = torch.tensor(negative_count / positive_count, dtype=torch.float32, device=device)
         criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+        amp = Amp(compute_options, device_name, optimizer)
+        forward_module, compile_status = maybe_compile(
+            model, compute_options, sample_inputs=(fit_features[:8].to(device),) if compute_options.compile != "off" else ()
+        )
 
         best_state = None
         best_epoch = 0
@@ -345,10 +357,9 @@ def main() -> int:
                 batch_targets = batch_targets.to(device)
 
                 optimizer.zero_grad()
-                logits = model(batch_features)
+                logits = amp.forward(forward_module, batch_features)
                 loss = criterion(logits, batch_targets)
-                loss.backward()
-                optimizer.step()
+                amp.backward_and_step(optimizer, loss)
 
                 running_loss += float(loss.item()) * len(batch_targets)
                 sample_count += len(batch_targets)
@@ -387,6 +398,9 @@ def main() -> int:
             best_epoch = len(history)
 
         model.load_state_dict(best_state)
+        if device_name != "cpu":  # trained on the device; the threshold and metrics run on the CPU, as they always did
+            model, early_stop_features, early_stop_targets, criterion = to_cpu(model, early_stop_features, early_stop_targets, criterion)
+            device = torch.device("cpu")
         model.eval()
         with torch.no_grad():
             early_stop_logits = model(early_stop_features)
@@ -437,6 +451,7 @@ def main() -> int:
             },
             "backtest": backtest_metrics,
             "history": history,
+            **({"compute": record} if (record := compute_record(compute_options, device_name, compile_status=compile_status)) else {}),
         }
 
         paths = gating_candidate_output_paths(args.version_id)

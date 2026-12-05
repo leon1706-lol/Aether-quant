@@ -50,3 +50,30 @@ def test_a_network_run_is_explained_through_its_saved_weights(tmp_path):
     record = trainer.train_run(lab, "seq", log=lambda line: None)
     report = explain.explain_run(lab / "runs" / record["id"])
     assert set(report["importance"]) == {"ret_1", "ret_5", "ret_20", "ret_60", "vol_20", "vol_60"}
+
+
+def ablation_worker(lab_dir, model, overrides, seeds=None):
+    """An ablation worker: module-level, so a spawned process can import it."""
+    return trainer.train_point(lab_dir, model, overrides, seeds=seeds)
+
+
+def test_groups_retrained_on_workers_give_the_sequential_report(trained):
+    lab, run = trained
+    groups = {"momentum": ["ret_1", "ret_5", "ret_20", "ret_60"], "volatility": ["vol_20", "vol_60"], "everything": ["ret_1", "ret_5", "ret_20", "ret_60", "vol_20", "vol_60"]}
+    sequential = explain.ablate_run(lab, run, groups=groups, log=lambda line: None)
+    parallel = explain.ablate_run(lab, run, groups=groups, log=lambda line: None, jobs=2, worker=ablation_worker)
+    assert list(parallel["groups"]) == list(sequential["groups"])
+    for group, row in sequential["groups"].items():
+        assert parallel["groups"][group]["oof_ic"] == row["oof_ic"] and parallel["groups"][group]["change"] == row["change"]
+    with pytest.raises(ValueError, match="needs a picklable worker"):
+        explain.ablate_run(lab, run, jobs=2)
+
+
+def failing_worker(lab_dir, model, overrides, seeds=None):
+    raise RuntimeError("diverged")
+
+
+def test_a_group_that_fails_on_a_worker_stops_the_ablation(trained):
+    lab, run = trained
+    with pytest.raises(RuntimeError, match="diverged"):
+        explain.ablate_run(lab, run, jobs=2, worker=failing_worker, log=lambda line: None)

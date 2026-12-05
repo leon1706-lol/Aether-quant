@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from evaluation.research_cycle import ram_preflight, retrain_stages, stack_plan, stack_stages, validate_plan_flags  # noqa: E402
+from retraining import compute as compute_lib  # noqa: E402
 from retraining import run_resume  # noqa: E402
 
 CONTACT_ENV = "AQ_SEC_CONTACT"
@@ -119,9 +120,10 @@ def trainer_command(python: str, name: str, procedure: Mapping, *, panel: str, o
     return [*command, "--year-cache", year_cache] if year_cache else command
 
 
-def _run_full(command: Sequence[str], *, cwd: Path = ROOT, runner: Callable = subprocess.run) -> str:
-    """A failed step stops the run with what it said. The command is logged by name, and an environment value is never on it."""
-    result = runner(list(command), cwd=str(cwd), capture_output=True, text=True)
+def _run_full(command: Sequence[str], *, cwd: Path = ROOT, runner: Callable = subprocess.run, env: Mapping[str, str] | None = None) -> str:
+    """A failed step stops the run with what it said. The command is logged by name, and an environment value is never on it. `env` (V6.7.3:
+    the compute options' thread variables) is passed only when the run asks for one."""
+    result = runner(list(command), cwd=str(cwd), capture_output=True, text=True, **({"env": dict(env)} if env else {}))
     if result.returncode != 0:
         raise RuntimeError(f"{command[0]} {' '.join(command[1:3])} exit {result.returncode}: {(result.stderr or result.stdout or '')[-800:]}")
     return result.stdout or ""
@@ -177,6 +179,7 @@ def local_actions(name: str, procedure: Mapping, *, run_dir: Path, python: str =
 def stack_actions(
     name: str, procedure: Mapping, *, run_dir: Path, run_id: str, python: str = sys.executable, runner: Callable = subprocess.run, score_end: str | None = None,
     profile: str = "standard", resume_walk_forward: str | None = None, config_path: str | None = None,
+    compute: Sequence[str] = (), window_jobs: int = 1, env: Mapping[str, str] | None = None,
 ) -> dict[str, Callable[[], object]]:
     """The model stack's stages (`evaluation.research_cycle.stack_plan`): each a command from the plan, or one of three that run here. The walk-forward's run id is read
     from its own output, so `scores` knows which windows to score."""
@@ -184,7 +187,8 @@ def stack_actions(
 
     from retraining.artifact_pins import snapshot_active, write_artifact_pins
 
-    plan = dict(stack_plan(procedure, run_id=run_id, python=python, score_end=score_end, profile=profile, resume_id=resume_walk_forward, config_path=config_path))
+    plan = dict(stack_plan(procedure, run_id=run_id, python=python, score_end=score_end, profile=profile, resume_id=resume_walk_forward, config_path=config_path,
+                           compute=compute, window_jobs=window_jobs))
     # a walk-forward stopped part way continues its own windows (V6.6.10): the scores stage reads that run
     found: dict[str, str] = {"walk_forward": resume_walk_forward} if resume_walk_forward else {}
 
@@ -195,7 +199,7 @@ def stack_actions(
                 return "skipped: pass --score-end, the last date the next round may read"
             if stage == "scores":
                 command = [*command[:3], found["walk_forward"], *command[4:]]
-            output = _run_full(command, runner=runner)
+            output = _run_full(command, runner=runner, env=env)
             if stage == "walk_forward":
                 # the id is logged to stderr at the start and printed to stdout at the end ("Walk-forward run <id>: ..."); a resumed run knows it already
                 match = re.search(r"(walk-forward-[0-9a-f][0-9a-f-]+)", output)
@@ -224,9 +228,9 @@ def stack_actions(
     return actions
 
 
-def memory_estimate(dataset: Path, config_path: Path, *, schema: Path | None = None) -> dict:
+def memory_estimate(dataset: Path, config_path: Path, *, schema: Path | None = None, jobs: int = 1) -> dict:
     """Each memory profile's estimated peak for the sequence stage (the stack's largest) on this dataset, and this machine's RAM: what
-    `--estimate` prints before anyone spends a night on a run that cannot fit."""
+    `--estimate` prints before anyone spends a night on a run that cannot fit. With `jobs` > 1 (V6.7.3) it adds the total for that many windows at once."""
     from evaluation.research_cycle import GIB, total_memory_bytes
     from retraining.slicing import PROFILES, estimate_peak_gb
 
@@ -239,10 +243,12 @@ def memory_estimate(dataset: Path, config_path: Path, *, schema: Path | None = N
     features = len(json.loads(schema.read_text(encoding="utf-8"))["model_input_names"]) if schema.exists() else columns
     window = int(json.loads(config_path.read_text(encoding="utf-8"))["phase_v2"]["retraining"]["sequence_training"].get("window_size", 30))
     total = total_memory_bytes()
+    peaks = {name: estimate_peak_gb(rows, columns, features, window=window, profile=name) for name in PROFILES}
     return {
         "dataset": str(dataset), "rows": rows, "columns": columns, "features": features, "window": window,
         "machine_gb": None if total is None else round(total / GIB, 1),
-        "estimated_peak_gb": {name: estimate_peak_gb(rows, columns, features, window=window, profile=name) for name in PROFILES},
+        "estimated_peak_gb": peaks,
+        **({"jobs": jobs, "estimated_total_gb": {name: round(peak * jobs, 2) for name, peak in peaks.items()}} if jobs > 1 else {}),
     }
 
 
@@ -370,7 +376,17 @@ def drive_codespace(
             print(f"THE CODESPACE {codespace} DID NOT STOP: gh codespace stop -c {codespace} ({(result.stderr or '')[-200:]})", file=sys.stderr)
 
 
-RESUME_KEYS = ("host", "procedure", "smoke", "memory_profile", "score_end", "min_ram_gb", "config_overlay")
+RESUME_KEYS = ("host", "procedure", "smoke", "memory_profile", "score_end", "min_ram_gb", "config_overlay", "compute", "jobs")
+
+
+def resolve_compute(args: argparse.Namespace) -> compute_lib.ComputeOptions:
+    """The run's compute options (V6.7.3): the flags given now, else a resumed run's recorded ones, else the profile file or the defaults.
+    A compute flag on the `--resume` command overrides the record, so a GPU run can continue on the CPU (checkpoints load onto the CPU)."""
+    given = any(getattr(args, name, None) is not None for name in compute_lib.OPTION_NAMES)
+    recorded = getattr(args, "compute", None)
+    if recorded and not given:
+        return compute_lib.validate(compute_lib.ComputeOptions(**recorded))
+    return compute_lib.options_from_args(args)
 
 
 def write_overlay_config(run_dir: Path, overlay_path: Path, *, base: Path = ROOT / "config.json") -> tuple[Path, dict]:
@@ -430,7 +446,8 @@ def resume_args(args: argparse.Namespace, *, state_root: Path) -> argparse.Names
         return None
     record = json.loads((folder / "resume.json").read_text(encoding="utf-8"))
     walk_forward = folder / "walk_forward_run_id"
-    merged = argparse.Namespace(**{**vars(args), **{key: record.get(key) for key in RESUME_KEYS}, "run_id": record["run_id"]})
+    merged = argparse.Namespace(**{**vars(args), **{key: record.get(key) for key in RESUME_KEYS if key != "jobs"}, "run_id": record["run_id"]})
+    merged.jobs = getattr(args, "jobs", None) if getattr(args, "jobs", None) is not None else record.get("jobs")
     merged.resume_walk_forward = args.resume_walk_forward or (walk_forward.read_text(encoding="utf-8").strip() if walk_forward.exists() else None)
     return merged
 
@@ -442,7 +459,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--min-ram-gb", type=float, default=None, help="override the memory profile's minimum (standard 14, low 3.5)")
-    parser.add_argument("--memory-profile", choices=["standard", "low"], default="standard", help="low: train the stack on a 4 GB machine, slower (V6.6.10)")
+    parser.add_argument("--memory-profile", choices=["standard", "low", "high"], default="standard", help="low: train the stack on a 4 GB machine, slower; high: a workstation")
+    parser.add_argument("--jobs", type=int, default=None, metavar="N", help="a stack run: train up to N walk-forward windows at once (needs RAM for N jobs)")
+    compute_lib.add_compute_arguments(parser)
     parser.add_argument("--estimate", action="store_true", help="print each profile's estimated peak memory for the active dataset, and stop")
     parser.add_argument("--dry-run", action="store_true", help="print the stages and the preflight, and stop")
     parser.add_argument("--score-end", default=None, help="a stack run: the last date of the walk-forward scores (the next research round's window)")
@@ -488,10 +507,22 @@ def main(argv: list[str] | None = None) -> int:
             estimate_config = STATE_ROOT / "estimate_config.json"
             estimate_config.parent.mkdir(parents=True, exist_ok=True)
             estimate_config.write_text(json.dumps(merged), encoding="utf-8")
-        print(json.dumps(memory_estimate(ROOT / "ml" / "datasets" / "full_dataset.csv", estimate_config), indent=1))
+        print(json.dumps(memory_estimate(ROOT / "ml" / "datasets" / "full_dataset.csv", estimate_config, jobs=args.jobs or 1), indent=1))
         return 0
     if not args.smoke and not args.procedure:
         parser.error("name a --procedure, or run --smoke")
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be 1 or more")
+    try:
+        options = resolve_compute(args)
+    except ValueError as error:
+        parser.error(str(error))
+    jobs = args.jobs or 1
+    if args.host == "codespace" and (not options.is_default() or jobs > 1):
+        parser.error("compute options and --jobs are for --host local: a Codespace has no GPU and trains with its own settings")
+    args.compute = None if options.is_default() and options.source == "default" else options.as_dict()
+    compute = compute_lib.compute_argv(options)
+    environment = compute_lib.compute_env(options) if options.threads else None
     run_id = args.run_id or f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%d}_{uuid.uuid4().hex[:6]}"
     run_dir = STATE_ROOT / f"retrain_{run_id}"
     state_path = run_dir / "state.json"
@@ -499,17 +530,19 @@ def main(argv: list[str] | None = None) -> int:
     is_stack = chosen is not None and chosen.get("kind") == "stack"
     name = args.procedure if is_stack else ("smoke" if args.smoke else args.procedure)
     procedure = chosen if is_stack else PROCEDURES.get(name, PROCEDURES["k06"])
-    preflight = ram_preflight(args.host, min_gb=args.min_ram_gb, profile=args.memory_profile)
+    preflight = ram_preflight(args.host, min_gb=args.min_ram_gb, profile=args.memory_profile, jobs=jobs)
     data_present = args.smoke or (ROOT / "data_wide" / "wide_manifest.json").exists()
     if args.smoke and args.procedure and is_stack:
         # a stack's plumbing is proved by its commands: every flag the plan passes is one its trainer lists
         problems = validate_plan_flags(
-            stack_plan(procedure, run_id=run_id, python=sys.executable, score_end="2023-06-30", resume_id="walk-forward-smoke", profile=args.memory_profile), runner=subprocess.run,
+            stack_plan(procedure, run_id=run_id, python=sys.executable, score_end="2023-06-30", resume_id="walk-forward-smoke", profile=args.memory_profile,
+                       compute=compute, window_jobs=jobs), runner=subprocess.run,
         )
         print(json.dumps({"run": run_id, "procedure": name, "stages": stack_stages(), "flag_problems": problems}, indent=1))
         return 1 if problems else 0
     stages = stack_stages() if is_stack else retrain_stages(data_present=data_present)
-    print(json.dumps({"run": run_id, "host": args.host, "procedure": name, "smoke": args.smoke, "memory_profile": args.memory_profile, "preflight": preflight, "stages": stages}, indent=1))
+    print(json.dumps({"run": run_id, "host": args.host, "procedure": name, "smoke": args.smoke, "memory_profile": args.memory_profile, "preflight": preflight, "stages": stages,
+                      **({"compute": args.compute, "jobs": jobs} if args.compute or jobs > 1 else {})}, indent=1))
     if args.dry_run:
         return 0 if (preflight["ok"] or args.smoke) else 2
     if args.host == "codespace":
@@ -534,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
         procedure = {**procedure, "config_overlay": overlay}  # a changed recipe is a new procedure: its sha differs from the installed one's
     if is_stack:
         actions = stack_actions(name, procedure, run_dir=run_dir, run_id=run_id, score_end=args.score_end, profile=args.memory_profile,
-                                resume_walk_forward=args.resume_walk_forward, config_path=config_path)
+                                resume_walk_forward=args.resume_walk_forward, config_path=config_path, compute=compute, window_jobs=jobs, env=environment)
     else:
         actions = smoke_actions(run_dir=run_dir) if args.smoke else local_actions(name, procedure, run_dir=run_dir)
     run_stages(stages, actions, state_path=state_path)

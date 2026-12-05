@@ -26,6 +26,15 @@ def test_torch_profiles_read_the_cpu_index_and_write_it_into_the_lock():
     assert lock.build_command(lock.PROFILES["compat"])[lock.build_command(lock.PROFILES["compat"]).index("--python-version") + 1] == "3.10"
 
 
+def test_the_gpu_profile_is_one_windows_platform_on_the_cuda_index():
+    spec = lock.PROFILES["gpu"]
+    command = lock.build_command(spec, uv="uv")
+    assert "--universal" not in command and command[command.index("--python-platform") + 1] == "x86_64-pc-windows-msvc"
+    assert command[command.index("--python-version") + 1] == "3.14"
+    assert command[command.index("--index-url") + 1] == lock.CUDA_INDEX and spec.index == lock.CUDA_INDEX and lock.CUDA_INDEX.rsplit("/", 1)[1].startswith("cu")
+    assert lock.PROFILES["ci"].index == lock.CPU_INDEX and lock.PROFILES["light"].index is None
+
+
 def test_write_header_prepends_once(tmp_path, monkeypatch):
     monkeypatch.setattr(lock, "LOCK_DIR", tmp_path)
     spec = lock.ProfileSpec("demo")

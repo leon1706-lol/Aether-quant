@@ -523,3 +523,34 @@ def test_every_lab_command_is_registered():
     for name in ("data", "signal", "features", "overfit", "lab", "dataset", "stack", "trials", "runs", "api-diff", "release", "health"):
         assert name in choices and choices[name].epilog.startswith("Examples:")
     assert cli._lab_dir(SimpleNamespace(lab="x")) == Path("x")
+
+
+def test_the_lab_commands_take_the_compute_flags_and_jobs(lab, capsys):
+    assert aq("lab", "train", "lin", "--device", "cpu", "--precision", "bf16", "--threads", "2", "--json") == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["status"] == "finished"
+    assert aq("lab", "sweep", "lin", "--grid", "ridge=0.1,10", "--jobs", "2", "--threads", "1") == 0 and "PBO" in capsys.readouterr().out
+    assert aq("lab", "ablate", "latest", "--jobs", "2", "--json") == 0 and "groups" in json.loads(capsys.readouterr().out)
+    assert aq("lab", "seeds", "latest", "--seeds", "2", "--device", "cpu") == 0 and "2 seeds" in capsys.readouterr().out
+
+
+def test_a_compute_combination_that_cannot_run_and_a_bad_job_count_are_usage_errors(lab, capsys):
+    assert aq("lab", "train", "lin", "--device", "cpu", "--precision", "fp16") == dev.EXIT_USAGE and "fp16" in capsys.readouterr().err
+    assert aq("lab", "sweep", "lin", "--grid", "ridge=1,2", "--jobs", "0") == dev.EXIT_USAGE and "--jobs must be 1 or more" in capsys.readouterr().err
+
+
+def test_the_thread_environment_is_split_among_the_workers_and_restored(monkeypatch):
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("MKL_NUM_THREADS", "9")
+    with cli._thread_environment(None, 1):
+        assert "OMP_NUM_THREADS" not in cli.os.environ
+    with cli._thread_environment(cli.compute_lib.ComputeOptions(threads=3, source="flags"), 2):
+        assert cli.os.environ["OMP_NUM_THREADS"] == "3" and cli.os.environ["MKL_NUM_THREADS"] == "3"
+    assert "OMP_NUM_THREADS" not in cli.os.environ and cli.os.environ["MKL_NUM_THREADS"] == "9"
+
+
+def test_a_production_run_forwards_the_compute_flags_to_the_trainer(lab, capsys, monkeypatch):
+    monkeypatch.setattr(dev, "needs_checkout", lambda: None)
+    assert aq("lab", "train", "lin", "--engine", "production", "--dry-run", "--device", "cpu", "--precision", "bf16", "--memory-profile", "high") == 0
+    command = capsys.readouterr().out
+    assert "--device cpu" in command and "--precision bf16" in command and "--memory-profile high" in command

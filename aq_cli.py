@@ -41,6 +41,8 @@ from datetime import date
 from importlib.metadata import version as installed_version
 from pathlib import Path
 
+from retraining import compute as compute_lib
+
 # Heavy modules load on first use (`aq --help` used to import pandas through data_pipeline.fetch, 5.7 s on the 4 GB PC).
 # A name reads through `_lazy(name)`, which honours a value a test has set on this module first.
 _LAZY_NAMES = {
@@ -113,10 +115,16 @@ LOCAL_LEAN_ENGINE_IMAGE = f"aether-quant-lean:{PINNED_LEAN_ENGINE_IMAGE.rsplit('
 _ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _run(cmd: list[str], cwd: Path = ROOT_DIR) -> int:
-    """Runs a command with inherited stdout/stderr (live output), returns its exit code."""
-    result = subprocess.run(cmd, cwd=str(cwd), check=False)
+def _run(cmd: list[str], cwd: Path = ROOT_DIR, env: Mapping[str, str] | None = None) -> int:
+    """Runs a command with inherited stdout/stderr (live output), returns its exit code. `env` (V6.7.3: the compute options' thread
+    variables) replaces the environment only when given."""
+    result = subprocess.run(cmd, cwd=str(cwd), check=False, **({"env": dict(env)} if env else {}))
     return result.returncode
+
+
+def _run_with_env(cmd: list[str], env: Mapping[str, str] | None) -> int:
+    """`_run`, handing it an environment only when the run asks for one (the compute options' thread variables)."""
+    return _run(cmd, env=env) if env else _run(cmd)
 
 
 def _find_quantconnect_lean_binary() -> str | None:
@@ -276,14 +284,22 @@ TRAIN_SETTINGS = (
     "dataset_only", "init_only", "experts_only", "candidate", "gating_only", "multitask_only", "sequence_only", "topology_only",
     "strategy_selector_only", "rl_sizing_only", "walk_forward", "step_days", "mode", "include_multitask", "include_sequence", "metrics",
     "resume_run_id", "seed", "ranking_objective", "memory_profile",
+    *compute_lib.OPTION_NAMES, "window_jobs",
 )
 
 
 TRAIN_COMPANIONS = {
     "step_days": ("walk_forward",), "mode": ("walk_forward",), "include_multitask": ("walk_forward",), "include_sequence": ("walk_forward",),
     "resume_run_id": ("walk_forward",), "metrics": ("walk_forward",), "seed": ("multitask_only", "sequence_only"),
-    "ranking_objective": ("multitask_only", "sequence_only"),
+    "ranking_objective": ("multitask_only", "sequence_only"), "window_jobs": ("walk_forward",),
 }
+
+
+def _compute_flags(args: argparse.Namespace) -> tuple[list[str], dict[str, str] | None]:
+    """The compute options of an `aq train` / `aq cycle retrain` run as trainer flags, and the thread environment they ask for (None
+    when the run changes nothing). Raises ValueError for a combination that cannot run."""
+    options = compute_lib.options_from_args(args)
+    return compute_lib.compute_argv(options), (compute_lib.compute_env(options) if options.threads else None)
 
 
 def companion_errors(args: argparse.Namespace, table: Mapping[str, Sequence[str]]) -> list[str]:
@@ -316,6 +332,11 @@ def cmd_train(args: argparse.Namespace) -> int:
     if problems:
         print("aq train: " + "; ".join(problems), file=sys.stderr)
         return 2
+    try:
+        _compute_flags(args)
+    except ValueError as error:
+        print(f"aq train: {error}", file=sys.stderr)
+        return 2
     if getattr(args, "dry_run", False):
         mode = next((name for name in TRAIN_SETTINGS[:11] if getattr(args, name, False)), "full pipeline")
         settings = {name: getattr(args, name, None) for name in TRAIN_SETTINGS if getattr(args, name, None) not in (None, False)}
@@ -332,7 +353,9 @@ def cmd_train(args: argparse.Namespace) -> int:
         if record.get("finished"):
             print(f"aq train --resume: run {folder.name[len('train_'):]} already finished")
             return 0
-        args = argparse.Namespace(**{**vars(args), **record.get("settings", {})})
+        # the recorded settings win, except a compute option given on the resume command: a GPU run may continue on the CPU
+        given = {name: getattr(args, name) for name in (*compute_lib.OPTION_NAMES, "window_jobs") if getattr(args, name, None) is not None}
+        args = argparse.Namespace(**{**vars(args), **record.get("settings", {}), **given})
         done = run_resume.done_steps(folder)
         print(f"aq train: resuming run {folder.name[len('train_'):]}" + (f" (done: {', '.join(done)})" if done else ""))
     elif not getattr(args, "init_only", False):
@@ -379,21 +402,26 @@ def _train_steps(args: argparse.Namespace, folder: Path | None, *, resumed: bool
     seed = getattr(args, "seed", None)
     ranking_objective = getattr(args, "ranking_objective", None)
     profile = getattr(args, "memory_profile", None) or "standard"
+    try:
+        compute, compute_environment = _compute_flags(args)
+    except ValueError as error:
+        print(f"aq train: {error}", file=sys.stderr)
+        return 2
     if getattr(args, "multitask_only", False) and ranking_objective not in (None, *MULTITASK_OBJECTIVES):
         print(f"aq train: --ranking-objective {ranking_objective} needs the sequence trainer's row context (--sequence-only); "
               f"the multitask trainer takes {', '.join(MULTITASK_OBJECTIVES)}", file=sys.stderr)
         return 2
 
     def gating() -> int:
-        return _train_gating_only(version_id=_train_version_id(folder, "gating", "gating-only"), memory_profile=profile)
+        return _train_gating_only(version_id=_train_version_id(folder, "gating", "gating-only"), memory_profile=profile, compute=compute, env=compute_environment)
 
     def multitask() -> int:
         return _train_multitask_only(seed=seed, ranking_objective=ranking_objective, version_id=_train_version_id(folder, "multitask", "multitask-only"),
-                                     memory_profile=profile)
+                                     memory_profile=profile, compute=compute, env=compute_environment)
 
     def sequence() -> int:
         return _train_sequence_only(seed=seed, ranking_objective=ranking_objective, version_id=_train_version_id(folder, "sequence", "sequence-only"),
-                                    memory_profile=profile, resume=resumed)
+                                    memory_profile=profile, resume=resumed, compute=compute, env=compute_environment)
 
     for flag, step, action in (
         ("gating_only", "gating", gating), ("multitask_only", "multitask", multitask), ("sequence_only", "sequence", sequence),
@@ -441,8 +469,12 @@ def _train_steps(args: argparse.Namespace, folder: Path | None, *, resumed: bool
             cmd += ["--resume-run-id", resume_run_id]
     if profile != "standard" and not args.init_only:
         cmd += ["--memory-profile", profile]
+    if not args.init_only and not args.dataset_only:
+        cmd += compute
+        if getattr(args, "window_jobs", None) is not None and args.walk_forward:
+            cmd += ["--window-jobs", str(args.window_jobs)]
 
-    returncode = _train_step(folder, "train_py", lambda: _run(cmd))
+    returncode = _train_step(folder, "train_py", lambda: _run_with_env(cmd, compute_environment))
     if returncode == 0 and candidate:
         print(f"aq train --candidate: trained into ml/versions/{version_id}/ (the active ml/ is untouched).")
     if returncode != 0 or not bare_run:
@@ -461,7 +493,7 @@ def _train_steps(args: argparse.Namespace, folder: Path | None, *, resumed: bool
     return 0
 
 
-def _train_gating_only(version_id: str | None = None, memory_profile: str = "standard") -> int:
+def _train_gating_only(version_id: str | None = None, memory_profile: str = "standard", compute: Sequence[str] = (), env: Mapping[str, str] | None = None) -> int:
     """`aq train --gating-only`: trains the learned gating blend
     (train_gating.py) and installs it straight into active ml/, mirroring
     what `train.py --experts-only` already does for the expert models.
@@ -473,9 +505,9 @@ def _train_gating_only(version_id: str | None = None, memory_profile: str = "sta
     manual promotion-simulation step already documented for verifying this
     trainer, skipping the full retraining/validate/backtest/commit/promote
     pipeline since this is an ad-hoc, user-triggered run, not a scheduled
-    candidate. `version_id` and `memory_profile` (V6.6.10) come from a recorded `aq train` run."""
+    candidate. `version_id` and `memory_profile` (V6.6.10) come from a recorded `aq train` run; `compute` and `env` (V6.7.3) the compute options."""
     version_id = version_id or f"gating-only-{uuid.uuid4()}"
-    returncode = _run([sys.executable, "train_gating.py", "--version-id", version_id, *_profile_flag(memory_profile)])
+    returncode = _run_with_env([sys.executable, "train_gating.py", "--version-id", version_id, *_profile_flag(memory_profile), *compute], env)
     if returncode != 0:
         return returncode
 
@@ -498,6 +530,7 @@ def _train_gating_only(version_id: str | None = None, memory_profile: str = "sta
 
 def _train_multitask_only(
     seed: int | None = None, ranking_objective: str | None = None, version_id: str | None = None, memory_profile: str = "standard",
+    compute: Sequence[str] = (), env: Mapping[str, str] | None = None,
 ) -> int:
     """`aq train --multitask-only`: trains the joint direction+magnitude+
     volatility model (train_multitask.py) and installs it straight into
@@ -511,12 +544,12 @@ def _train_multitask_only(
     ranking-objective-A/B workflow that previously required calling the
     script directly."""
     version_id = version_id or f"multitask-only-{uuid.uuid4()}"
-    cmd = [sys.executable, "train_multitask.py", "--version-id", version_id, *_profile_flag(memory_profile)]
+    cmd = [sys.executable, "train_multitask.py", "--version-id", version_id, *_profile_flag(memory_profile), *compute]
     if seed is not None:
         cmd += ["--seed", str(seed)]
     if ranking_objective is not None:
         cmd += ["--ranking-objective", ranking_objective]
-    returncode = _run(cmd)
+    returncode = _run_with_env(cmd, env)
     if returncode != 0:
         return returncode
 
@@ -539,7 +572,7 @@ def _train_multitask_only(
 
 def _train_sequence_only(
     seed: int | None = None, ranking_objective: str | None = None, version_id: str | None = None, memory_profile: str = "standard",
-    resume: bool = False,
+    resume: bool = False, compute: Sequence[str] = (), env: Mapping[str, str] | None = None,
 ) -> int:
     """`aq train --sequence-only`: trains the Phase 2 causal-TCN sequence
     encoder (train_sequence.py) and installs it straight into active ml/ -
@@ -548,12 +581,12 @@ def _train_sequence_only(
     seed/ranking_objective - see _train_multitask_only()'s identical
     docstring. `resume` (V6.6.10, a resumed `aq train` run): continue from the version's per-epoch checkpoint (the low profile keeps one)."""
     version_id = version_id or f"sequence-only-{uuid.uuid4()}"
-    cmd = [sys.executable, "train_sequence.py", "--version-id", version_id, *_profile_flag(memory_profile), *(["--resume"] if resume else [])]
+    cmd = [sys.executable, "train_sequence.py", "--version-id", version_id, *_profile_flag(memory_profile), *(["--resume"] if resume else []), *compute]
     if seed is not None:
         cmd += ["--seed", str(seed)]
     if ranking_objective is not None:
         cmd += ["--ranking-objective", ranking_objective]
-    returncode = _run(cmd)
+    returncode = _run_with_env(cmd, env)
     if returncode != 0:
         return returncode
 
@@ -882,7 +915,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_compare_datasets.py", "test_model_candidate_research.py", "test_build_legacy_probability.py",
         "test_as_live_levers.py",
         "test_expert_models.py", "test_expert_datasets.py", "test_gating_network.py", "test_train_gating.py",
-        "test_train_multitask.py", "test_train_multitask_architecture.py", "test_train_sequence.py",
+        "test_train_compute.py", "test_walk_forward_jobs.py", "test_train_multitask.py", "test_train_multitask_architecture.py", "test_train_sequence.py",
         "test_train_sequence_architecture.py", "test_train_pipeline.py", "test_train_ranking_validation.py",
         "test_train_walk_forward_windows.py", "test_train_topology.py", "test_learned_topology.py",
         "test_exported_model.py", "test_market_topology.py", "test_market_regime.py", "test_regime_model_input.py",
@@ -920,6 +953,8 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_artifact_pins.py",
         # V6.6.10: training on a small machine (lazy windows, profiles, the memory probe) and its CI proof
         "test_slicing.py", "test_lowmem_proof.py",
+        # V6.7.3: compute options (device, precision, threads, compile, resident data)
+        "test_compute.py", "test_dataset_cache.py", "test_file_lock.py", "test_parallel.py", "test_retraining_package.py", "test_train_bench.py", "test_aq_machine.py",
         # V6.6.10: resumable runs (the run folder, `aq train --resume`, `--list-runs`, `aq pipeline run --resume`)
         "test_run_resume.py", "test_aq_train_resume.py",
         # V6.6.10: the example models anyone can install (the catalog and its build)
@@ -1097,7 +1132,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_render_lean_credentials.py", "test_exception_scope.py", "test_main_option_order.py",
         "test_coinbase_listing_dates.py", "test_fetch_cash_sweep_data.py", "test_gate_sweep_score_stage.py", "test_gate_value_compare.py",
         "test_promotion_gate_null_gate_scheme.py", "test_script_entry_points.py", "test_v643_rcal4.py", "test_v643_sector_cap_frequency.py",
-        "test_v650_install.py", "test_v650_write_rules.py", "test_v660_build_panel.py", "test_v660_crypto_splices.py", "test_v660_rescore_v650.py",
+        "test_new_pc_setup_script.py", "test_v650_install.py", "test_v650_write_rules.py", "test_v660_build_panel.py", "test_v660_crypto_splices.py", "test_v660_rescore_v650.py",
         "test_v660_sanity.py", "test_v660_verdict.py", "test_v660_write_rules.py", "test_v661_glide.py", "test_v661_model_audit.py",
         "test_v661_replay_check.py", "test_v661_sanity.py", "test_v661_write_round3.py", "test_v664_drop_eos.py", "test_v664_table_smoke.py",
         "test_active_baseline.py", "test_build_crypto_wide_root.py", "test_build_docs.py", "test_build_hello_sample.py", "test_build_wide_root.py",
@@ -1318,7 +1353,7 @@ def _run_coverage(args: argparse.Namespace) -> int:
         print(f"== coverage: {name}", flush=True)
         files = [f"tests/{file}" for file in dict.fromkeys(_SUBSYSTEM_TEST_FILES[name])]
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not lean_backtest",
-               "--cov", "--cov-append", "--cov-report=", "--cov-fail-under=0", *files]
+               "--cov", "--cov-append", "--cov-report=", "--cov-fail-under=0", *(["-n", str(args.workers)] if getattr(args, "workers", None) else []), *files]
         worst = max(worst, _run(cmd))
     report = _run([sys.executable, "-m", "coverage", "report", "--show-missing", "--skip-covered"])
     _run([sys.executable, "-m", "coverage", "json", "-q", "-o", str(data.with_name("coverage.json"))])
@@ -1367,6 +1402,9 @@ def cmd_test(args: argparse.Namespace) -> int:
         rows = {name: len(files) for name, files in _SUBSYSTEM_TEST_FILES.items()}
         print(json.dumps(rows, indent=2) if getattr(args, "json", False) else "\n".join(f"--{name:<14} {count} test files" for name, count in rows.items()))
         return 0
+    if getattr(args, "workers", None) is not None and args.workers < 1:
+        print("aq test: --workers must be 1 or more", file=sys.stderr)
+        return 2
     if getattr(args, "light_hypothesis", False):
         os.environ["HYPOTHESIS_PROFILE"] = "light"
     if getattr(args, "coverage", False):
@@ -1403,7 +1441,9 @@ def cmd_test(args: argparse.Namespace) -> int:
     else:
         cmd.extend(["-m", "not lean_backtest"])
 
-    if getattr(args, "parallel", False):
+    if getattr(args, "workers", None) is not None:
+        cmd.extend(["-n", str(args.workers)])
+    elif getattr(args, "parallel", False):
         cmd.extend(["-n", "auto"])
     if getattr(args, "dry_run", False):
         print(" ".join(cmd))
@@ -1867,16 +1907,17 @@ def _cycle_schedule(args: argparse.Namespace) -> int:
 
 def _cycle_retrain(args: argparse.Namespace) -> int:
     command = [sys.executable, str(ROOT_DIR / "scripts" / "cycle_retrain.py"), *(["--host", args.host] if args.host else [])]
+    device = [*compute_lib.given_argv(args), *(["--jobs", str(args.jobs)] if getattr(args, "jobs", None) is not None else [])]
     if getattr(args, "estimate", False):
         overlay = ["--config-overlay", args.config_overlay] if getattr(args, "config_overlay", None) else []
-        return subprocess.run([*command, "--estimate", *overlay], cwd=ROOT_DIR, check=False).returncode
+        return subprocess.run([*command, "--estimate", *overlay, *(["--jobs", str(args.jobs)] if getattr(args, "jobs", None) is not None else [])], cwd=ROOT_DIR, check=False).returncode
     if getattr(args, "list_runs", False):
         return subprocess.run([*command, "--list-runs"], cwd=ROOT_DIR, check=False).returncode
     if getattr(args, "verify", None):
         return subprocess.run([*command, "--verify", args.verify], cwd=ROOT_DIR, check=False).returncode
     if getattr(args, "resume", None):
         # V6.6.10: the run folder holds its own settings (resume.json), so nothing else is needed
-        return subprocess.run([*command, "--resume", *([] if args.resume == "latest" else [args.resume])], cwd=ROOT_DIR, check=False).returncode
+        return subprocess.run([*command, "--resume", *([] if args.resume == "latest" else [args.resume]), *device], cwd=ROOT_DIR, check=False).returncode
     if not args.host:
         print("name a --host (local or codespace), or --resume a stopped run", file=sys.stderr)
         return 2
@@ -1905,6 +1946,7 @@ def _cycle_retrain(args: argparse.Namespace) -> int:
         command += ["--run-id", args.run_id]
     if getattr(args, "config_overlay", None):
         command += ["--config-overlay", args.config_overlay]
+    command += device
     return subprocess.run(command, cwd=ROOT_DIR, check=False).returncode
 
 
@@ -5818,8 +5860,12 @@ CLI_EXAMPLES: dict[str, tuple[str, ...]] = {
     "init": ("aq init my-signal", "aq init my-signal --name momentum --dry-run"),
     "pipeline": ("aq pipeline run", "aq pipeline status --all"), "pipeline run": ("aq pipeline run --config pipeline.toml", "aq pipeline run --resume"),
     "pipeline status": ("aq pipeline status --json",), "pipeline validate": ("aq pipeline validate --config pipeline.toml",), "pipeline list": ("aq pipeline list",),
-    "train": ("aq train --dataset-only", "aq train --multitask-only --seed 7 --memory-profile low", "aq train --walk-forward --step-days 90", "aq train --resume"),
-    "test": ("aq test --impacted", "aq test tests/test_kelly.py -k cap", "aq test --risk --coverage", "aq test new risk/my_rule.py", "aq test --repeat 5 tests/test_x.py"),
+    "train": (
+        "aq train --dataset-only", "aq train --multitask-only --seed 7 --memory-profile low", "aq train --walk-forward --step-days 90",
+        "aq train --multitask-only --device cuda --precision bf16 --memory-profile high", "aq train --resume",
+    ),
+    "test": ("aq test --impacted", "aq test tests/test_kelly.py -k cap", "aq test --risk --coverage", "aq test new risk/my_rule.py", "aq test --repeat 5 tests/test_x.py",
+             "aq test --workers 8", "aq test --coverage --workers 8"),
     "backtest": ("aq backtest", "aq backtest --no-publish", "aq backtest --dry-run"),
     "profile": ("aq profile", "aq profile --batched --iterations 2000", "aq profile --topology"),
     "report": ("aq report", "aq report 2026-11-20_12-07-55"),
@@ -5829,7 +5875,10 @@ CLI_EXAMPLES: dict[str, tuple[str, ...]] = {
     "cycle research": ("aq cycle research rules --round rules.json --draft draft.json", "aq cycle research score --round rules.json"),
     "cycle status": ("aq cycle status --json",), "cycle daily": ("aq cycle daily --dry-run",),
     "cycle decide": ("aq cycle decide --generation g0007 --weights w.csv --ledger-file forward/decisions.jsonl --session 2026-11-20",),
-    "cycle retrain": ("aq cycle retrain --host local --memory-profile low", "aq cycle retrain --estimate", "aq cycle retrain --resume"),
+    "cycle retrain": (
+        "aq cycle retrain --host local --memory-profile low", "aq cycle retrain --estimate",
+        "aq cycle retrain --host local --procedure stack --device cuda --precision bf16 --memory-profile high --jobs 2", "aq cycle retrain --resume",
+    ),
     "cycle promote": ("aq cycle promote --generation g0007 --to shadow",), "cycle schedule": ("aq cycle schedule show", "aq cycle schedule install --dry-run"),
     "api": ("aq api", "aq api --port 8010 --no-reload", "aq api --check"), "webui": ("aq webui --open", "aq webui --docker --port 8080"),
     "docker": ("aq docker up", "aq docker ps", "aq docker logs redis --tail 50"), "docker up": ("aq docker up --all",), "docker build": ("aq docker build --no-cache",),
@@ -6090,9 +6139,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override config.json's ranking_loss.objective for this run only (only with --multitask-only/--sequence-only)",
     )
     train_parser.add_argument(
-        "--memory-profile", choices=["standard", "low"], default="standard",
-        help="low: train on a small machine (4 GB), slower: float32 reads, lazy sequence windows, a per-epoch checkpoint (passed to every trainer)",
+        "--memory-profile", choices=["standard", "low", "high"], default="standard",
+        help="low: train on a small machine (4 GB), slower: float32 reads, lazy sequence windows, a per-epoch checkpoint; high: a workstation, data resident on the device and a dataset cache (passed to every trainer)",
     )
+    train_parser.add_argument(
+        "--window-jobs", type=int, default=None, metavar="N",
+        help="With --walk-forward: run up to N windows' trainers at once (needs RAM for N jobs; the summary equals the sequential run's)",
+    )
+    compute_lib.add_compute_arguments(train_parser)
     train_parser.add_argument(
         "--resume", nargs="?", const="latest", default=None, metavar="RUN_ID",
         help=(
@@ -6130,7 +6184,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     test_parser.add_argument(
         "--parallel", action="store_true",
-        help="Run via pytest-xdist (-n auto) - off by default, multiple workers importing torch risk OOM on memory-constrained machines",
+        help="Run via pytest-xdist (-n auto: a worker per logical core, each importing torch) - off by default; on a many-core machine --workers is safer",
+    )
+    test_parser.add_argument(
+        "--workers", type=int, default=None, metavar="N",
+        help="Run via pytest-xdist with N workers (each imports torch, about 1.5 GB: `aq doctor` prints a safe N), also under --coverage",
     )
     test_parser.add_argument(
         "--coverage", action="store_true",
@@ -6266,9 +6324,9 @@ def build_parser() -> argparse.ArgumentParser:
     cycle_retrain_parser.add_argument("--smoke", action="store_true", help="Every stage on a tiny synthetic panel")
     cycle_retrain_parser.add_argument("--dry-run", action="store_true", help="Print the stages and the preflight, and stop")
     cycle_retrain_parser.add_argument("--if-due", action="store_true", help="Do nothing unless `aq cycle status` says a retrain is due")
-    cycle_retrain_parser.add_argument("--memory-profile", choices=["standard", "low"], default="standard",
-                                      help="low: train the stack on a 4 GB machine (lazy sequence windows, chunked float32 reads, per-epoch checkpoints); slower")
-    cycle_retrain_parser.add_argument("--min-ram-gb", type=float, default=None, help="Override the profile's minimum RAM (standard 14, low 3.5)")
+    cycle_retrain_parser.add_argument("--memory-profile", choices=["standard", "low", "high"], default="standard",
+                                      help="low: train the stack on a 4 GB machine (lazy sequence windows, chunked float32 reads, per-epoch checkpoints); slower. high: a workstation (resident data, dataset cache)")
+    cycle_retrain_parser.add_argument("--min-ram-gb", type=float, default=None, help="Override the profile's minimum RAM (standard 14, low 3.5, high 16)")
     cycle_retrain_parser.add_argument("--score-end", default=None, help="A stack run: the last date of the walk-forward scores")
     cycle_retrain_parser.add_argument("--estimate", action="store_true", help="Print each memory profile's estimated peak for the active dataset, and stop")
     cycle_retrain_parser.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN_ID",
@@ -6280,6 +6338,9 @@ def build_parser() -> argparse.ArgumentParser:
                                       help="A stack run: a JSON merge patch on config.json; every trainer and the walk-forward train the merged config")
     cycle_retrain_parser.add_argument("--verify", default=None, metavar="RUN_ID",
                                       help="List the walk-forward windows of a stack run with a failed or missing trainer, and stop (exit 1 if any)")
+    cycle_retrain_parser.add_argument("--jobs", type=int, default=None, metavar="N",
+                                      help="A stack run: train up to N walk-forward windows at once (needs RAM for N jobs; --estimate prints the total)")
+    compute_lib.add_compute_arguments(cycle_retrain_parser)
     cycle_retrain_parser.add_argument("--ledger-file", default=None, help=argparse.SUPPRESS)
     cycle_promote_parser = cycle_subparsers.add_parser("promote", help="Change a generation's stage, by rule R-ADMIT1 (never touches broker settings)")
     cycle_promote_parser.add_argument("--generation", required=True)
@@ -7023,11 +7084,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     import aq_devtools
     import aq_lab_cli
+    import aq_machine
     import aq_testtools
 
     aq_devtools.register(subparsers)
     aq_testtools.register(subparsers)
     aq_lab_cli.register(subparsers)
+    aq_machine.register(subparsers)
     _finish_parsers(parser)
     return parser
 

@@ -4,7 +4,7 @@ name: CI
 # (V6.6.6: every tracked module at 100%, pyproject's [tool.coverage]), ruff lint, the full webui
 # vitest suite, an offline CLI smoke battery, and workflow self-validation.
 # V5.5.0 - guard jobs for the offline/live-parity round: fast-guards,
-# subsystem-matrix, wheel-smoke, python-compat, docker-checks, parity-smoke,
+# subsystem-matrix, wheel-smoke, python-compat, python-newest (V6.7.3), docker-checks, parity-smoke,
 # and secret-scan. tests/test_ci_workflows.py pins them all.
 # V6.6.6 - the README's test badge is built from this run's JUnit report by pages.yml
 # (scripts/test_badge.py), so the old warn-only test-count-drift job is gone.
@@ -310,6 +310,29 @@ jobs:
         run: |
           python -m pip install --require-hashes -r requirements/lock/compat.txt
           vermin -t=3.10- --no-tips --violations -q aether_quant analyzer audit data_pipeline evaluation execution experience experts features inference liquidity moe monitoring notifications performance portfolio regime retraining risk topology aq_cli.py docs_facts.py json_safety.py performance_probe.py risk_controls.py generate_backtest_report.py generate_evaluation_report.py scripts/cycle_daily.py scripts/forward_ledger.py
+
+  # V6.7.3 - the workstation's interpreter: the newest CPython the dependencies support (3.14; aether-vault ships no cp315 wheel yet,
+  # ml/evaluation/v673/python_support.json) with the gpu lock, whose CUDA torch wheel imports and runs on a machine without a GPU. The
+  # full suite without coverage (python-tests holds the 100% gate on 3.11), on the light hypothesis profile (#420).
+  python-newest:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      HYPOTHESIS_PROFILE: light
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies (the gpu lock, hash-locked)
+        run: |
+          python -m pip install --require-hashes -r requirements/lock/gpu.txt
+          python -m pip install --no-deps -e .
+
+      - name: Full test suite on the newest Python
+        run: pytest -m "not lean_backtest" -ra -q -p no:cacheprovider
 
   # V6.6.8 (#380): the one memory-unsafe module, cpp_inference_ext (C++), built with AddressSanitizer and UBSan. A canary
   # heap overflow must abort first (proof the instrumentation is live); then hypothesis drives random shapes, dtypes,

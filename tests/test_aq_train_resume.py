@@ -154,3 +154,66 @@ def test_a_pipeline_run_resumes_the_newest_stopped_run_with_its_own_file(tmp_pat
     assert calls[1] == calls[0] and loaded[-1].name == "custom.toml" and "resuming run" in capsys.readouterr().out
     run_resume.mark_done(tmp_path / "runs" / calls[0], "report")
     assert again.func(again) == 1 and "no stopped run" in capsys.readouterr().err
+
+
+# --- V6.7.3: the compute options ride along ---------------------------------------------------------------------
+
+
+def test_compute_flags_reach_every_trainer_and_the_thread_budget_reaches_its_environment(runs, monkeypatch):
+    seen = []
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd, env=None: seen.append((cmd, env)) or 0)
+    monkeypatch.setattr(aq_cli, "ROOT_DIR", runs.parent)
+    (runs.parent / "ml" / "versions").mkdir(parents=True, exist_ok=True)
+    flags = ["--device", "cpu", "--precision", "bf16", "--threads", "3", "--dataset-cache"]
+    assert _train(["--multitask-only", *flags]) == 0 and _train(["--sequence-only", *flags]) == 0 and _train(["--gating-only", *flags]) == 0
+    for cmd, env in seen:
+        assert cmd[cmd.index("--device"):cmd.index("--device") + 4] == ["--device", "cpu", "--precision", "bf16"] and "--dataset-cache" in cmd
+        assert env["OMP_NUM_THREADS"] == "3"
+
+
+def test_a_default_run_adds_no_compute_flag_and_no_environment(runs, monkeypatch):
+    seen = []
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd, env=None: seen.append((cmd, env)) or 0)
+    assert _train(["--walk-forward"]) == 0
+    assert seen[0][1] is None and "--device" not in seen[0][0] and "--window-jobs" not in seen[0][0]
+
+
+def test_a_walk_forward_gets_window_jobs_and_a_window_jobs_without_one_is_refused(runs, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd, env=None: seen.append(cmd) or 0)
+    assert _train(["--walk-forward", "--window-jobs", "2", "--device", "cpu"]) == 0
+    assert seen[0][seen[0].index("--window-jobs") + 1] == "2" and "--device" in seen[0]
+    assert _train(["--window-jobs", "2"]) == 2 and "--window-jobs needs --walk-forward" in capsys.readouterr().err
+
+
+def test_a_combination_that_cannot_run_exits_two_before_anything_starts(runs, monkeypatch, capsys):
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd, env=None: pytest.fail("nothing may start"))
+    assert _train(["--multitask-only", "--device", "cpu", "--precision", "fp16"]) == 2
+    assert "fp16" in capsys.readouterr().err and not list(runs.glob("train_*"))
+
+
+def test_the_steps_refuse_a_merged_option_set_that_cannot_run(runs, monkeypatch, capsys):
+    monkeypatch.setattr(aq_cli, "_run", lambda cmd, env=None: pytest.fail("nothing may start"))
+    args = aq_cli.build_parser().parse_args(["train", "--multitask-only", "--device", "cpu", "--precision", "fp16"])
+    assert aq_cli._train_steps(args, None) == 2
+    assert "fp16" in capsys.readouterr().err
+
+
+def test_a_resume_keeps_the_recorded_compute_options_unless_one_is_given_again(runs, monkeypatch):
+    seen = []
+
+    def fake_run(cmd, env=None):
+        seen.append(cmd)
+        return 1 if len(seen) in (1, 2) else 0
+
+    monkeypatch.setattr(aq_cli, "_run", fake_run)
+    assert _train(["--candidate", "--device", "cpu", "--precision", "bf16"]) == 1
+    assert _train(["--resume"]) == 1 and seen[1][seen[1].index("--precision") + 1] == "bf16", "the record's options come back"
+    assert _train(["--resume", "--precision", "fp32"]) == 0 and seen[2][seen[2].index("--precision") + 1] == "fp32", "a flag on the resume wins"
+    assert seen[2][seen[2].index("--device") + 1] == "cpu"
+
+
+def test_the_dry_run_names_the_compute_settings(runs, capsys):
+    assert _train(["--walk-forward", "--dry-run", "--device", "cpu", "--window-jobs", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "'device': 'cpu'" in out and "'window_jobs': 2" in out

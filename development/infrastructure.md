@@ -108,6 +108,18 @@ aq retrain rollback --to-version-id <uuid>
 - **Triggers:** `docker compose up -d redis postgres performance-trigger-worker`, or `... run --rm performance-trigger-worker python -m performance.trigger_worker --once`.
 - **Telegram:** set `AETHER_TELEGRAM_BOT_TOKEN` and `AETHER_TELEGRAM_CHAT_ID` in `.env`. Without them the worker is a safe no-op. `phase_v2.telegram.enabled` turns it off.
 
+## Workstation
+
+The dev machine from V6.7.3: Windows 11 Pro, a Ryzen 9 9950X3D (16 cores, 32 threads), 32 GB DDR5 and an RTX 5080 (Blackwell, sm_120, 16 GB). `aq hardware show` classes a machine as small (under 8 GB of RAM), standard, or workstation (24 GB and a GPU torch can use); AGENTS.md and the docs give each class's rules.
+
+- **Setup:** `scripts/new_pc_setup.ps1` (tools, `.venv`, the hash-locked `requirements/lock/gpu.txt`), then `aq migrate export|import|verify` for the untracked state, then `aq hardware verify`. The steps are in [`docs/getting-started/new-machine.md`](../docs/getting-started/new-machine.md).
+- **Python:** 3.14, the newest the locks support (`aether-vault` has no cp315 wheel yet; the `python-newest` CI job runs 3.14). CUDA torch 2.15.0+cu132 needs an NVIDIA driver of R595 or newer.
+- **GPU training:** opt-in flags on `aq train`, `aq cycle retrain` and `aq lab` (`--device cuda --precision bf16 --resident-data`), or `aq hardware profile --set workstation` to make them the default. The flags are in [`docs/guide/training-performance.md`](../docs/guide/training-performance.md). The sequence trainer's checkpoints load on any device.
+- **Tests:** `aq test --workers N` with N from `aq doctor` (one per core, about 1.5 GB of RAM each); `aq test --coverage --workers N` for the full gate; `scripts/clean_checkout_test.ps1` runs locally.
+- **Lean:** local Docker with `.wslconfig` `[wsl2] memory=16GB`; `aq backtest` runs here, so the DinD Codespace below is no longer needed for backtests.
+- **Codespaces:** stay off. Only what needs Linux and cannot run in local Docker (the sanitizer job, a Linux-only repro) justifies one (rule 13).
+- **Moving:** `aq migrate export --dest <drive>` on the old machine; the manifest holds a sha256 per file, and `aq migrate verify` rechecks them in place.
+
 ## Codespaces
 
 They bill the owner's budget (AGENTS.md rule 13): on only while a job runs. `aq codespace list` (or `gh codespace list`) at the start and end of every session: it marks a running one as billing, and `aq codespace stop --all` stops them. `aq codespace delete NAME --yes` removes a DinD Codespace once its runs are pulled.
@@ -208,7 +220,7 @@ Never follow a repair with a local `aq train --dataset-only`: it refits the scal
 
 ## CI
 
-- **`ci.yml`:** `python-tests` (ubuntu and windows, 100% coverage of every tracked module; XML, JSON, HTML and JUnit reports and a run summary), `python-lint`, `dependency-audit`, `webui-tests` (vitest coverage, blocking `npm audit`), `cli-smoke`, `workflows-lint`, `fast-guards`, `subsystem-matrix`, `wheel-smoke`, `python-compat` (3.10 byte-compile only), `docker-checks` (the dashboard image built, smoke-tested and scanned with trivy), `parity-smoke`, `secret-scan` (blocking on the tree, advisory on history), `lite-install`, `typecheck`, `docs`, `notebooks`, `bandit` and `cpp-sanitizers` (the C++ accelerator under ASan and UBSan, #380). <!--fact:ci.jobs-->20<!--/fact--> jobs in all, pinned by `tests/test_ci_workflows.py`.
+- **`ci.yml`:** `python-tests` (ubuntu and windows, 100% coverage of every tracked module; XML, JSON, HTML and JUnit reports and a run summary), `python-lint`, `dependency-audit`, `webui-tests` (vitest coverage, blocking `npm audit`), `cli-smoke`, `workflows-lint`, `fast-guards`, `subsystem-matrix`, `wheel-smoke`, `python-compat` (3.10 byte-compile only), `docker-checks` (the dashboard image built, smoke-tested and scanned with trivy), `parity-smoke`, `secret-scan` (blocking on the tree, advisory on history), `lite-install`, `typecheck`, `docs`, `notebooks`, `bandit` and `cpp-sanitizers` (the C++ accelerator under ASan and UBSan, #380). <!--fact:ci.jobs-->21<!--/fact--> jobs in all, pinned by `tests/test_ci_workflows.py`.
 - **`release.yml`:** on `v*.*.*` tags:
   - `tag-tests` (visibility only)
   - `publish-pypi`, with attestations and a CycloneDX SBOM

@@ -4,6 +4,7 @@ ledger (a failed point counts too), judged together by the probability of backte
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import random
@@ -15,6 +16,7 @@ import pandas as pd
 
 from json_safety import atomic_write_json
 from lab.trainer import progress
+from retraining.parallel import Outcome, run_ordered
 
 
 def parse_grid(text: str) -> dict[str, list[Any]]:
@@ -81,28 +83,57 @@ def _record_failed_trial(lab_dir: Path, model: str, point: Mapping[str, Any], er
                  annualised_sharpe=0.0, n_obs=0, engine="aq lab sweep", detail={"model": model, "point": dict(point), "failed": str(error)[:200]})
 
 
+def run_point(worker: Callable[..., dict], lab_dir: str, model: str, overrides: Mapping[str, Any]) -> dict:
+    """A sweep point on a worker process: module-level, so a spawned process can import it."""
+    return worker(lab_dir, model, overrides)
+
+
 def run_sweep(lab_dir: Path, model: str, grid: Mapping[str, Sequence[Any]], *, train: Callable[..., dict], random_k: int | None = None, seed: int = 7,
-              max_trials: int | None = None, trials_now: int = 0, log: Callable[[str], None] = progress) -> dict[str, Any]:
-    """Train every grid point (skipping points a resumed sweep already has), then compute the sweep's PBO."""
+              max_trials: int | None = None, trials_now: int = 0, log: Callable[[str], None] = progress, jobs: int = 1,
+              worker: Callable[..., dict] | None = None) -> dict[str, Any]:
+    """Train every grid point (skipping points a resumed sweep already has), then compute the sweep's PBO.
+
+    With `jobs` > 1 (V6.7.3) up to that many points train at once on worker processes: `worker(lab_dir, model, overrides)` must be a picklable
+    function (`lab.trainer.train_point`, partially applied), the parent alone writes the state file, in grid order, and the result equals
+    a sequential sweep's."""
+    if jobs > 1 and worker is None:
+        raise ValueError("jobs above 1 needs a picklable worker (lab.trainer.train_point)")
     points = grid_points(grid, random_k=random_k, seed=seed)
     if max_trials is not None and max_trials > 0 and trials_now + len(points) > max_trials:
         raise ValueError(f"{len(points)} points would take N from {trials_now} past --max-trials {max_trials}")
     state_path = lab_dir / "runs" / f"sweep_{model}.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"model": model, "points": []}
     seen = {json.dumps(item["point"], sort_keys=True) for item in state["points"]}
+
+    def finished(point: Mapping[str, Any], record: Mapping[str, Any]) -> None:
+        state["points"].append({"point": point, "run": record["id"], "status": "finished", "oof_ic": (record.get("metrics") or {}).get("oof_ic_mean")})
+
+    def failed(point: Mapping[str, Any], error: BaseException) -> None:  # a failed point is still a trial: recorded in the ledger, never retried silently
+        state["points"].append({"point": point, "run": None, "status": f"failed: {error}", "oof_ic": None})
+        _record_failed_trial(lab_dir, model, point, error)
+
+    todo = []
     for index, point in enumerate(points):
-        key = json.dumps(point, sort_keys=True)
-        if key in seen:
+        if json.dumps(point, sort_keys=True) in seen:
             log(f"point {index + 1}/{len(points)} {point}: done earlier")
-            continue
-        log(f"point {index + 1}/{len(points)} {point}")
-        try:
-            record = train(lab_dir, model, overrides=as_overrides(point), log=log)
-            state["points"].append({"point": point, "run": record["id"], "status": "finished", "oof_ic": (record.get("metrics") or {}).get("oof_ic_mean")})
-        except Exception as error:  # a failed point is still a trial: recorded in the ledger, never retried silently
-            state["points"].append({"point": point, "run": None, "status": f"failed: {error}", "oof_ic": None})
-            _record_failed_trial(lab_dir, model, point, error)
-        atomic_write_json(state_path, state, indent=2)
+        elif jobs > 1:
+            todo.append(point)
+        else:
+            log(f"point {index + 1}/{len(points)} {point}")
+            try:
+                finished(point, train(lab_dir, model, overrides=as_overrides(point), log=log))
+            except Exception as error:
+                failed(point, error)
+            atomic_write_json(state_path, state, indent=2)
+    if todo:
+        log(f"{len(todo)} points on {jobs} workers")
+
+        def settled(outcome: Outcome) -> None:
+            point = todo[outcome.index]
+            finished(point, outcome.value) if outcome.ok else failed(point, outcome.error)
+            atomic_write_json(state_path, state, indent=2)
+
+        run_ordered(functools.partial(run_point, worker, str(lab_dir), model), [as_overrides(point) for point in todo], jobs=jobs, on_outcome=settled)
     state["pbo"] = sweep_pbo(lab_dir, [item["run"] for item in state["points"] if item["run"]])
     finished = [item for item in state["points"] if item["oof_ic"] is not None]
     state["best"] = max(finished, key=lambda item: item["oof_ic"]) if finished else None

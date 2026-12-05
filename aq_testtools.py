@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import aq_devtools as dev
+import aq_machine
+from retraining import compute as compute_lib
 
 ROOT_DIR = dev.ROOT_DIR
 TEST_VERBS = ("new", "where", "slowest", "clean-checkout", "mutation", "fuzz")
@@ -383,4 +385,14 @@ def register(subparsers) -> None:
         dev.add_json_flag(sub)
         if name == "compare":
             sub.add_argument("--threshold", type=float, default=0.2, help="Allowed p95 slowdown as a fraction (default 0.2)")
+    train = dev._parser(bench_sub, "train", "Training speed of the production networks on synthetic data under each compute option, with the IC they reach",
+                        "aq bench train --rows 4000 --epochs 1", "aq bench train --matrix --save", "aq bench train --device cuda --precision bf16 --resident-data --json")
+    train.add_argument("--model", choices=["multitask", "sequence"], default="multitask", help="Which network to train (default multitask)")
+    train.add_argument("--rows", type=int, default=20000, help="Synthetic rows (default 20000)")
+    train.add_argument("--epochs", type=int, default=2, help="Timed epochs after one warm-up epoch (default 2)")
+    train.add_argument("--matrix", action="store_true", help="Run the standard set: CPU default, all cores, bf16, and with a GPU its fp32, tf32, bf16, resident, compiled")
+    train.add_argument("--save", action="store_true", help="Write the result to ~/.aq/bench/<host>-train.json")
+    compute_lib.add_compute_arguments(train)
+    dev.add_json_flag(train)
+    train.set_defaults(func=aq_machine.cmd_bench_train)
     bench.set_defaults(func=cmd_bench)

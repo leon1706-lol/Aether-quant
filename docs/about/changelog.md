@@ -5,10 +5,17 @@ The full record of every phase lives in the repository: [`development/Changelog.
 The latest phases, generated from that file by `aq docs sync`:
 
 <!-- AQ:CHANGELOG_LATEST_START -->
+- [Phase V6.7.3 — Ready for the workstation](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v673--ready-for-the-workstation)
 - [Phase V6.7.2 — The model stack, diagnosed and retrained](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v672--the-model-stack-diagnosed-and-retrained)
 - [Phase V6.7.1 — CI repair, Dependabot, the `aq` CLI to 10/10, the model lab](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v671--ci-repair-dependabot-the-aq-cli-to-1010-the-model-lab)
-- [Phase V6.6.10 — Training on a 4 GB machine, resumable retrains, example models, one-command pipelines, more proofs, and no 70/30 flip](https://github.com/leon1706-lol/Aether-quant/blob/main/development/Changelog.md#phase-v6610--training-on-a-4-gb-machine-resumable-retrains-example-models-one-command-pipelines-more-proofs-and-no-7030-flip)
 <!-- AQ:CHANGELOG_LATEST_END -->
+
+**6.7.3: ready for a GPU workstation.**
+
+- **GPU training, opt in.** `--device cuda --precision bf16 --resident-data` (and threads, compile, a dataset cache) on `aq train`, `aq cycle retrain` and `aq lab`; nothing changes unless you ask, and a run records how it was trained.
+- **Parallel work.** Walk-forward windows (`--window-jobs`), retrains (`--jobs`), sweeps and ablations run side by side with the same result as one after another; `aq test --workers N` sizes the test run to your cores and RAM.
+- **`aq hardware` and `aq bench train`.** Show the machine, prove its GPU (`aq hardware verify`), set its default profile, and time the production networks under each option.
+- **`aq migrate` and a setup script.** Move data, the vault and Claude Code's memory to a new machine with every file hash-checked, and set up Windows with `scripts/new_pc_setup.ps1` from a hash-locked GPU install on Python 3.14.
 
 **6.7.2: the model stack under the microscope, and a run queue.**
 

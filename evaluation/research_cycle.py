@@ -45,17 +45,18 @@ def total_memory_bytes() -> int | None:
         return None
 
 
-MIN_RAM_GB = {"standard": 14.0, "low": 3.5}  # retraining/slicing.PROFILES' min_total_gb; this module stays stdlib only
+MIN_RAM_GB = {"standard": 14.0, "low": 3.5, "high": 16.0}  # retraining/slicing.PROFILES' min_total_gb; this module stays stdlib only
 
 
-def ram_preflight(host: str, *, total_bytes: int | None = None, min_gb: float | None = None, profile: str = "standard") -> dict[str, Any]:
+def ram_preflight(host: str, *, total_bytes: int | None = None, min_gb: float | None = None, profile: str = "standard", jobs: int = 1) -> dict[str, Any]:
     """Whether this host may train. A local machine below the minimum refuses with the numbers: a retrain killed for memory hours in costs more than a clear no. Unknown RAM refuses too.
-    The minimum is the memory profile's unless `min_gb` overrides it: `low` (V6.6.10) trains the stack on a 4 GB machine, slower."""
+    The minimum is the memory profile's unless `min_gb` overrides it: `low` (V6.6.10) trains the stack on a 4 GB machine, slower.
+    With `jobs` windows trained at once (V6.7.3) the profile's minimum is needed `jobs` times over; an explicit `min_gb` is the whole figure."""
     if host not in HOSTS:
         raise ValueError(f"unknown host {host!r}; expected one of {HOSTS}")
     if profile not in MIN_RAM_GB:
         raise ValueError(f"unknown memory profile {profile!r}; expected one of {sorted(MIN_RAM_GB)}")
-    min_gb = MIN_RAM_GB[profile] if min_gb is None else float(min_gb)
+    min_gb = MIN_RAM_GB[profile] * max(1, int(jobs)) if min_gb is None else float(min_gb)
     if host == "codespace":
         return {"host": host, "ok": True, "reason": "the Codespace is the host: this machine only drives it"}
     total = total_memory_bytes() if total_bytes is None else int(total_bytes)
@@ -80,18 +81,21 @@ def stack_stages() -> list[str]:
 
 def stack_plan(
     procedure: Mapping[str, Any], *, run_id: str, python: str = "python", score_end: str | None = None, resume_id: str | None = None, profile: str = "standard",
-    config_path: str | None = None,
+    config_path: str | None = None, compute: Sequence[str] = (), window_jobs: int = 1,
 ) -> list[tuple[str, list[str] | None]]:
     """(stage, command) for each stage of the stack retrain; a stage with no command (None) runs in this process. Every trainer writes to
     `ml/versions/<run id>_<part>/` (`--candidate`, `--version-id`), never over the installed models. `stack_asof` is a new procedure, so its scores are only written for a research round.
     A `low` profile passes `--memory-profile low` to every trainer (V6.6.10); `standard` leaves the commands as they were. `config_path`
-    (V6.7.2, `--config-overlay`) is passed to every trainer and the walk-forward, so the whole stack trains the run's own config."""
+    (V6.7.2, `--config-overlay`) is passed to every trainer and the walk-forward, so the whole stack trains the run's own config.
+    `compute` (V6.7.3, `retraining.compute.compute_argv`) is passed to the dataset build, the three trainers and the walk-forward, and
+    `window_jobs` > 1 lets the walk-forward train that many windows at once; the defaults leave every command as it was."""
     candidate = f"{run_id}_base"
     memory = ["--memory-profile", profile] if profile != "standard" else []
     config = ["--config-path", config_path] if config_path else []
+    device = list(compute)
     peaks = ["--log-peak-memory", f"ml/cycle/retrain_{run_id}/memory_peaks.jsonl"] if profile != "standard" else []
-    walk_forward = [python, "train.py", "--walk-forward", "--include-multitask", "--include-sequence", "--mode", str(procedure.get("mode", "expanding")), *memory, *config,
-                    "--run-id-file", f"ml/cycle/retrain_{run_id}/walk_forward_run_id"]
+    walk_forward = [python, "train.py", "--walk-forward", "--include-multitask", "--include-sequence", "--mode", str(procedure.get("mode", "expanding")), *memory, *config, *device,
+                    *(["--window-jobs", str(window_jobs)] if window_jobs > 1 else []), "--run-id-file", f"ml/cycle/retrain_{run_id}/walk_forward_run_id"]
     if resume_id:
         walk_forward += ["--resume-run-id", resume_id]
     # the run's own folder (V6.6.10): the default ml/evaluation/v650/scores holds an earlier round's selection scores
@@ -102,14 +106,14 @@ def stack_plan(
     return [
         ("snapshot_active", None),
         ("factor_audit", [python, "-m", "data_pipeline.factor_file_backfill", "--audit"]),
-        ("dataset", [python, "train.py", "--candidate", "--version-id", candidate, "--write-dataset", *memory, *config]),
+        ("dataset", [python, "train.py", "--candidate", "--version-id", candidate, "--write-dataset", *memory, *config, *device]),
         # the run's own dataset against its own scaler (V6.6.10): the installed dataset is not what this run trains on
         ("parity_audit", [python, "scripts/feature_parity_audit.py", "--skip-synthetic", "--dataset", f"ml/versions/{candidate}/full_dataset.csv",
                           "--scaler-stats", f"ml/versions/{candidate}/scaler_stats.json", "--schema", f"ml/versions/{candidate}/feature_schema.json",
                           "--output", f"ml/cycle/retrain_{run_id}/feature_parity_report.json"]),
-        ("multitask", [python, "train_multitask.py", "--version-id", f"{run_id}_mt", *built, *memory, *peaks, *config]),
-        ("sequence", [python, "train_sequence.py", "--version-id", f"{run_id}_seq", *built, *memory, *peaks, *config]),
-        ("gating", [python, "train_gating.py", "--version-id", f"{run_id}_gate", *memory, *peaks, *config]),
+        ("multitask", [python, "train_multitask.py", "--version-id", f"{run_id}_mt", *built, *memory, *peaks, *config, *device]),
+        ("sequence", [python, "train_sequence.py", "--version-id", f"{run_id}_seq", *built, *memory, *peaks, *config, *device]),
+        ("gating", [python, "train_gating.py", "--version-id", f"{run_id}_gate", *memory, *peaks, *config, *device]),
         ("walk_forward", walk_forward),
         ("scores", scores),
         ("pins", None),

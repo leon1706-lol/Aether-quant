@@ -78,6 +78,7 @@ ml/expert_datasets/
 ml/expert_models/
 ml/versions/
 ml/queue/
+ml/cache/
 # Manual pre-rank-pivot snapshot (rollback point for the Stage 1-5
 # rank-pivot roadmap work, development/Problems.md#43) - a local backup,
 # never meant to be committed.
