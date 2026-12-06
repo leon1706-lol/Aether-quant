@@ -9,7 +9,7 @@ ibapi>=9.81
 # container (docker-compose.yml's retraining-worker service also mounts
 # the host Docker socket, since `lean backtest` itself launches a SEPARATE
 # Docker container to actually run - see that service's own comment).
-lean>=1.0.233
+lean>=1.0.234
 
 # Machine Learning & Data Processing
 torch>=2.15.0
@@ -22,7 +22,7 @@ joblib>=1.6.0
 
 # Visualization / Local API Support
 flask>=3.1.3
-fastapi>=0.163.1
+fastapi>=0.165.1
 uvicorn>=0.29.0
 aiofiles>=23.0
 
@@ -35,10 +35,10 @@ requests>=2.33.0
 # RUN 1 diagnosis, development/Problems.md). stdlib urllib is HTTP/1.1-only
 # and FRED's graph-export endpoint hangs/resets on HTTP/1.1 - see that
 # module's docstring for the full finding.
-httpx[http2]>=0.27.0
+httpx[http2]>=0.29.0
 
 # Experience Queue / Redis Stream (V2-13)
-redis>=5.0.0
+redis>=8.2.0
 
 # PostgreSQL driver — experience worker and future analytics (V2-14)
 psycopg[binary]>=3.3.8
