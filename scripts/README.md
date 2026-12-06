@@ -11,6 +11,8 @@ Tools run by hand, outside the runtime and the `aq` CLI. Most Lean-reading work 
 | `clean_checkout_test.ps1`, `codespace_clean_checkout_test.sh` | CI's pytest with no gitignored files |
 | `codespace_verify.ps1`, `codespace_verify.sh` | Every CI job on a Codespace |
 | `new_pc_setup.ps1` | A new Windows machine (V6.7.3): `-Check` reports the tools, driver and WSL2; `-InstallTools` installs them with winget (you accept each license); `-Project` builds `.venv` from the hash-locked GPU set |
+| `aq_webui_app.ps1` | The web UI as an app: starts `aq api` (port 8001) when it is not running and opens the UI in its own Edge or Chrome window; `-Stop` ends that API, `-NoWindow` starts it only |
+| `make_webui_shortcut.ps1` | Puts the "Aether Quant" shortcut (with a drawn icon) on the Desktop; it runs `aq_webui_app.ps1` hidden |
 | `wheel_smoke.py` | Imports every shipped module from an installed wheel, and runs each `aq <command> --help` |
 | `test_badge.py`, `coverage_badge.py` | The README's test and coverage badges, from CI's JUnit and coverage reports (pages.yml publishes them) |
 | `readme_freshness.py` | Every Backtest Statistics block with its date and run; fails on a stale one |

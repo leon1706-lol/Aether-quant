@@ -11,6 +11,7 @@ The FastAPI server (`api_server.py`) behind `webui/`. Start it with `aq api`, or
 | `POST /api/accounts/{id}/trade-lock` | `{"locked": true}` (operator) or `false` (admin), audited in `state/api_actions.jsonl` |
 | `GET /api/state`, `/api/scene` | Runtime state from `visualization/state.json` and `scene.json`, with risk and leverage telemetry |
 | `GET /api/grafana/*` | The Tracing page's exports, including `retraining-status` and `paper-readiness` |
+| `GET /api/topology` | The run's `visualization/topology_state.json`; when it has no nodes (the target-weights book builds none), the topology of the universe's last 90 trading days in `data/`, marked `source: local_data` (`topology_state.py`) |
 | `GET /api/neural-network` | Each exported network as layers, nodes and edges (`neural_network_state.py`) |
 | `GET /api/strategies` | The options strategy registry (`strategy_catalog.py`) |
 | `GET /api/evaluation` | `ml/evaluation/*.json` and the newest walk-forward run (`evaluation_state.py`) |

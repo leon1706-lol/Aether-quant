@@ -359,6 +359,8 @@
     "inference.strategy_selector_inference:build_strategy_selector_features": "scores option strategies with this system's trained selector",
     "inference.strategy_selector_inference:score_strategies": "scores option strategies with this system's trained selector",
     "lab.trainer:progress": "the lab commands' stderr progress printer, not a research API",
+    "monitoring.topology_state:build_offline_topology": "the dashboard's stand-in topology from local daily bars; the engine's own is topology.build_market_topology",
+    "monitoring.topology_state:cached_offline_topology": "the same, kept for five minutes for the API route",
     "monitoring.assets_status:build_assets_status": "the dashboard's view of this deployment's assets",
     "monitoring.assets_status:build_assets_status_from_disk": "the dashboard's view of this deployment's assets",
     "monitoring.assets_status:build_sleeve_status": "the dashboard's view of this deployment's assets",

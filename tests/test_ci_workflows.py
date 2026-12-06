@@ -163,6 +163,21 @@ def test_release_publishes_all_three_targets():
         assert job in release["jobs"]
 
 
+def test_the_release_pushes_to_docker_hub_only_when_its_secrets_exist():
+    """Docker Hub is a second registry for both images, switched on by DOCKERHUB_TOKEN: without the secret GHCR alone is pushed and the release never fails on it."""
+    job = _load(RELEASE)["jobs"]["publish-docker"]
+    matrix = job["strategy"]["matrix"]["include"]
+    assert {entry["hub_image"] for entry in matrix} == {"docker.io/12leon/aether-quant", "docker.io/12leon/aether-quant-dashboard"}
+    steps = job["steps"]
+    gate = next(step for step in steps if step.get("id") == "hub")
+    assert "DOCKERHUB_TOKEN" in gate["env"]["HUB_TOKEN"]
+    logins = [step for step in steps if step.get("uses", "").startswith("docker/login-action@")]
+    hub_login = [step for step in logins if "registry" not in step["with"]]
+    assert len(logins) == 2 and len(hub_login) == 1
+    assert hub_login[0]["if"] == "steps.hub.outputs.enabled == 'true'"
+    assert "hub_image" in next(step for step in steps if step.get("id") == "meta")["with"]["images"]
+
+
 def test_the_release_attaches_only_the_example_models_signed():
     """V6.6.10: `aq models install` downloads these; only the example build's output is uploaded, never anything under ml/."""
     jobs = _load(RELEASE)["jobs"]

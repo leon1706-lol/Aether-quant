@@ -113,8 +113,10 @@ jobs:
         include:
           - target: engine
             image: ghcr.io/leon1706-lol/aether-quant
+            hub_image: docker.io/12leon/aether-quant
           - target: dashboard
             image: ghcr.io/leon1706-lol/aether-quant-dashboard
+            hub_image: docker.io/12leon/aether-quant-dashboard
     permissions:
       contents: read
       packages: write
@@ -137,10 +139,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Docker Hub as a second registry, switched on by the DOCKERHUB_TOKEN repository secret (DOCKERHUB_USERNAME is the account,
+      # the token a Docker Hub access token with Read & Write). Without the secret the step is skipped and only GHCR is pushed,
+      # so a missing secret can never fail a release.
+      - id: hub
+        env:
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "enabled=$([ -n "$HUB_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.hub.outputs.enabled == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.IMAGE_NAME }}
+          images: |
+            ${{ env.IMAGE_NAME }}
+            ${{ steps.hub.outputs.enabled == 'true' && matrix.hub_image || '' }}
           tags: |
             type=semver,pattern={{version}}
             type=raw,value=latest

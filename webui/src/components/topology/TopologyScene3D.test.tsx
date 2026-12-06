@@ -33,6 +33,19 @@ function topologyWithDepth(depth: number): Topology {
   } as unknown as Topology
 }
 
+describe('TopologyScene3D without topology data', () => {
+  // The API answers {} when a run wrote no topology (the target-weights book never builds one); that crashed the tab.
+  it('shows the waiting message for an empty object instead of throwing', () => {
+    render(<TopologyScene3D topology={{} as unknown as Topology} signals={undefined} />)
+    expect(screen.getByText('Waiting for topology data')).toBeInTheDocument()
+  })
+
+  it('shows the waiting message for no topology at all', () => {
+    render(<TopologyScene3D topology={undefined} signals={undefined} />)
+    expect(screen.getByText('Waiting for topology data')).toBeInTheDocument()
+  })
+})
+
 describe('TopologyScene3D embedding-mode legend', () => {
   it('describes z as volatility pressure in 2D mode', () => {
     render(<TopologyScene3D topology={topologyWithDepth(1)} signals={undefined} />)

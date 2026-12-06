@@ -47,7 +47,10 @@ def test_the_gpu_matrix_adds_five_configurations():
     assert names[3:] == ["cuda-fp32", "cuda-tf32", "cuda-bf16", "cuda-bf16-resident", "cuda-bf16-compile"]
 
 
-def test_a_failing_configuration_is_a_row_and_the_others_still_run():
+def test_a_failing_configuration_is_a_row_and_the_others_still_run(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # a machine with a GPU would train
     results = bench.run_train_bench([bench.BenchConfig("gpu", ComputeOptions(device="cuda", source="flags")), bench.BenchConfig("cpu", ComputeOptions())], **SMALL)
     assert "RuntimeError: --device cuda, but torch sees no CUDA device" in results[0]["error"] and "error" not in results[1]
     table = bench.render(results)

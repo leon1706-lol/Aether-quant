@@ -1,7 +1,8 @@
 import { Canvas } from '@react-three/fiber'
-import { Html, Line, OrbitControls } from '@react-three/drei'
+import { Line, OrbitControls } from '@react-three/drei'
 import type { Scene, SceneNode } from '../../types/state'
 import { Panel } from '../layout/Panel'
+import { SceneLabel } from './SceneLabel'
 
 const GOOD = '#4fd4a9'
 const WARM = '#f2b96b'
@@ -29,11 +30,7 @@ function SceneNodeMesh({ node, position }: { node: SceneNode; position: [number,
           transparent
         />
       </mesh>
-      <Html distanceFactor={14} className="pointer-events-none select-none">
-        <span className="whitespace-nowrap rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-          {node.label}
-        </span>
-      </Html>
+      <SceneLabel position={[0, radius + 0.55, 0]} height={0.55} text={node.label} />
     </group>
   )
 }

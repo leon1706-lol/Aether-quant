@@ -12,6 +12,13 @@ set -e
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 
+# The project's own .venv first (Scripts on Windows, bin elsewhere): a plain terminal's Python has none of the packages the gates import
+# (yaml for the pin check, ruff, pytest), so a commit from outside an activated venv failed with ModuleNotFoundError.
+# (relative + pwd: "C:/..." from rev-parse would put a colon inside a PATH entry)
+for venv_bin in .venv/Scripts .venv/bin; do
+    if [ -d "$venv_bin" ]; then PATH="$(cd "$venv_bin" && pwd):$PATH"; export PATH; break; fi
+done
+
 # Prefer the installed `aq` console script; fall back to running the module
 # directly with whichever Python is on PATH (venv-activated shells get theirs).
 if command -v aq >/dev/null 2>&1; then

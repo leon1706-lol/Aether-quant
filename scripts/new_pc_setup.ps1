@@ -123,10 +123,11 @@ function Initialize-Project {
     if (-not $python) { throw "Python $PythonVersion is not installed: run with -InstallTools first" }
     if (-not (Test-Path (Join-Path $RepoPath ".git"))) {
         if ($FromBundle) {
-            Invoke-Checked "git clone $FromBundle" { git clone $FromBundle $RepoPath }
+            # LF on every checkout: Git for Windows' default (autocrlf=true) writes CRLF, which changes the sha256 of pinned files such as ml/target_weights.csv
+            Invoke-Checked "git clone $FromBundle" { git clone -c core.autocrlf=false -c core.eol=lf $FromBundle $RepoPath }
             Invoke-Checked "point origin at GitHub" { git -C $RepoPath remote set-url origin "https://github.com/$Remote.git" }
         } else {
-            Invoke-Checked "gh repo clone $Remote" { gh repo clone $Remote $RepoPath }
+            Invoke-Checked "gh repo clone $Remote" { gh repo clone $Remote $RepoPath -- -c core.autocrlf=false -c core.eol=lf }
         }
     } else {
         Write-Host "== $RepoPath already holds a repository: left as it is"

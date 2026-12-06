@@ -28,3 +28,6 @@ vi.mock('@react-three/drei', () => ({
   OrbitControls: () => null,
   Text: ({ children }: { children?: unknown }) => children,
 }))
+
+// jsdom has no 2D canvas and logs "Not implemented" on every getContext; SceneLabel draws nothing without one.
+HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext

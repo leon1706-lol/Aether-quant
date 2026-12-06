@@ -108,7 +108,9 @@ def insider_net_table(trades: pd.DataFrame, sessions: list[str], columns: list[s
         daily = group.groupby("filed")["signed"].sum()
         location = positions.searchsorted(daily.index.to_numpy(), side="left") + lag_sessions
         keep = location < len(sessions)
-        flow = pd.Series(0.0, index=stamps, dtype=float)
-        np.add.at(flow.values, location[keep], daily.to_numpy()[keep])
+        # an array of its own: a Series' .values is read-only under pandas 3's copy-on-write
+        flow_values = np.zeros(len(stamps), dtype=float)
+        np.add.at(flow_values, location[keep], daily.to_numpy()[keep])
+        flow = pd.Series(flow_values, index=stamps)
         table[ticker] = flow.rolling(f"{int(window_days)}D").sum().to_numpy()
     return table

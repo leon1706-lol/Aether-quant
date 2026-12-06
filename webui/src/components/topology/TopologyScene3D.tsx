@@ -1,7 +1,8 @@
 import { Canvas } from '@react-three/fiber'
-import { Html, Line, OrbitControls } from '@react-three/drei'
+import { Line, OrbitControls } from '@react-three/drei'
 import type { Signal, Topology, TopologyNode } from '../../types/state'
 import { Panel } from '../layout/Panel'
+import { SceneLabel } from '../scene3d/SceneLabel'
 
 const ACTION_COLORS: Record<string, string> = {
   trade: '#34d399',
@@ -49,13 +50,13 @@ function TopologyNodeMesh({
         <sphereGeometry args={[radius, 24, 24]} />
         <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.35} opacity={opacity} transparent />
       </mesh>
-      <Html distanceFactor={14} className="pointer-events-none select-none">
-        <span className="whitespace-nowrap rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-          {node.symbol} · {node.cluster_id}
-          {node.topology_source ? ` · ${node.topology_source}` : ''}
-          {confidence !== undefined ? ` (${Math.round(confidence * 100)}%)` : ''}
-        </span>
-      </Html>
+      <SceneLabel
+        position={[0, radius + 0.55, 0]}
+        height={0.55}
+        text={`${node.symbol} · ${node.cluster_id}${node.topology_source ? ` · ${node.topology_source}` : ''}${
+          confidence !== undefined ? ` (${Math.round(confidence * 100)}%)` : ''
+        }`}
+      />
     </group>
   )
 }
@@ -101,7 +102,7 @@ export function TopologyScene3D({
   return (
     <Panel title="Market Topology">
       <div className="relative h-[460px] overflow-hidden rounded-2xl bg-black/20">
-        {topology && topology.nodes.length > 0 ? (
+        {topology?.nodes && topology.nodes.length > 0 ? (
           <Canvas camera={{ position: [0, 0, 22], fov: 50 }}>
             <ambientLight intensity={0.6} />
             <pointLight position={[10, 10, 10]} intensity={0.8} />
@@ -117,10 +118,13 @@ export function TopologyScene3D({
             <OrbitControls enableDamping makeDefault />
           </Canvas>
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-white/40">
-            {topology?.state === 'insufficient_data'
-              ? 'Insufficient correlated history yet — waiting for more bars.'
-              : 'Waiting for topology data'}
+          <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center text-sm text-white/40">
+            <span>
+              {topology?.state === 'insufficient_data'
+                ? 'Insufficient correlated history yet — waiting for more bars.'
+                : 'Waiting for topology data'}
+            </span>
+            <span className="text-xs text-white/30">The target-weights book does not build a topology, so a run in that mode leaves it empty.</span>
           </div>
         )}
         <div className="pointer-events-none absolute bottom-3 left-3 flex flex-col gap-1 text-xs text-white/60">

@@ -899,6 +899,7 @@ _SUBSYSTEM_TEST_FILES: dict[str, list[str]] = {
         "test_neural_network_state.py", "test_assets_status.py", "test_status_export.py",
         "test_rank_ic_monitor.py", "test_observation_metrics.py", "test_strategy_catalog.py",
         "test_api_server.py",
+        "test_topology_state.py",
         # V6.6.5
         "test_dashboard_demo.py",
         # V6.6.5

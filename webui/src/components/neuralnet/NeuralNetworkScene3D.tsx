@@ -1,8 +1,8 @@
 import { Canvas } from '@react-three/fiber'
-import { Html, Line, OrbitControls } from '@react-three/drei'
+import { Line, OrbitControls } from '@react-three/drei'
 import type { NeuralNetworkModel, NeuralNetworkState } from '../../types/state'
 import { Panel } from '../layout/Panel'
-import { Badge } from '../signals/Badge'
+import { SceneLabel } from '../scene3d/SceneLabel'
 
 const NETWORK_GAP = 9
 const LAYER_GAP = 3.2
@@ -120,11 +120,7 @@ function NetworkDiagram({ network, columnX }: { network: NeuralNetworkModel; col
   if (network.status !== 'trained' || network.node_layers.length === 0) {
     return (
       <group position={[columnX, 0, 0]}>
-        <Html distanceFactor={16} className="pointer-events-none select-none">
-          <span className="whitespace-nowrap rounded bg-black/60 px-2 py-1 text-[10px] font-semibold text-white/50">
-            {network.label} · not trained
-          </span>
-        </Html>
+        <SceneLabel height={0.8} text={`${network.label} · not trained`} color="rgba(255, 255, 255, 0.6)" />
       </group>
     )
   }
@@ -160,29 +156,21 @@ function NetworkDiagram({ network, columnX }: { network: NeuralNetworkModel; col
           </mesh>
         ))
       })}
-      <Html position={[columnX, topLayerY, layers.length ? layers[0][0][2] - LAYER_GAP * 0.6 : 0]} distanceFactor={16} className="pointer-events-none select-none">
-        <div className="flex flex-col items-center gap-1 whitespace-nowrap">
-          <span className="rounded bg-black/70 px-2 py-0.5 text-[11px] font-semibold text-white">{network.label}</span>
-          {network.quality_status ? (
-            <span className="scale-90">
-              <Badge tone={network.quality_status}>{network.quality_status}</Badge>
-            </span>
-          ) : (
-            <span className="scale-90">
-              <Badge tone="baseline">baseline</Badge>
-            </span>
-          )}
-        </div>
-      </Html>
-      <Html
-        position={layers[layers.length - 1][0]}
-        distanceFactor={16}
-        className="pointer-events-none select-none"
-      >
-        <span className="translate-y-4 whitespace-nowrap rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-200">
-          output
-        </span>
-      </Html>
+      {[...network.label.split(' · '), (network.quality_status || 'baseline').toUpperCase()].map((line, index, lines) => (
+        <SceneLabel
+          key={line}
+          position={[columnX, topLayerY + 0.4 + (lines.length - 1 - index) * 0.95, layers.length ? layers[0][0][2] - LAYER_GAP * 0.6 : 0]}
+          height={0.75}
+          text={line}
+          color={index === lines.length - 1 ? '#fde68a' : '#ffffff'}
+        />
+      ))}
+      <SceneLabel
+        position={[layers[layers.length - 1][0][0], layers[layers.length - 1][0][1] - 0.9, layers[layers.length - 1][0][2]]}
+        height={0.55}
+        text="OUTPUT"
+        color="#fde68a"
+      />
     </group>
   )
 }

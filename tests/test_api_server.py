@@ -52,6 +52,32 @@ def test_get_audit_log_404s_when_export_not_written_yet(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _spa(tmp_path):
+    from fastapi.testclient import TestClient
+    from starlette.applications import Starlette
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html>shell</html>", encoding="utf-8")
+    (tmp_path / "assets" / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+    (tmp_path / "favicon.svg").write_text("<svg/>", encoding="utf-8")
+    app = Starlette()
+    app.mount("/", api_server.SpaStaticFiles(directory=tmp_path, html=True))
+    return TestClient(app)
+
+
+def test_the_shell_is_revalidated_every_time_so_a_new_build_is_picked_up(tmp_path):
+    client = _spa(tmp_path)
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/topology").headers["cache-control"] == "no-cache"  # the client-side-routing fallback
+    assert client.get("/favicon.svg").headers["cache-control"] == "no-cache"
+
+
+def test_hashed_assets_are_cached_for_good_and_a_missing_one_still_404s(tmp_path):
+    client = _spa(tmp_path)
+    assert client.get("/assets/index-abc123.js").headers["cache-control"] == api_server.ASSET_CACHE_CONTROL
+    assert client.get("/assets/index-gone.js").status_code == 404
+
+
 def test_get_state_passes_through_kill_switch_and_reconciliation(tmp_path, monkeypatch):
     monkeypatch.setattr(api_server, "VISUALIZATION_DIR", tmp_path)
     monkeypatch.setattr(api_server, "GRAFANA_DIR", tmp_path / "grafana")

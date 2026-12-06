@@ -88,6 +88,7 @@ aq lab train m1           # the model lab (aq lab --help, docs/guide/model-lab.m
 | `retraining/compute.py` · `dataset_cache.py` · `parallel.py` · `file_lock.py` · `train_bench.py` | V6.7.3's opt-in compute options (device, precision, threads, compile, resident data; every device branch lives here) · the parquet dataset cache · the ordered parallel map · the cross-process file lock · the synthetic training benchmark |
 | `aq_machine.py` | `aq hardware` (show, verify, profile), `aq bench train`, `aq migrate` (export, import, verify) and the doctor's machine checks |
 | `scripts/new_pc_setup.ps1` · `docs/getting-started/new-machine.md` · `docs/guide/training-performance.md` | A new Windows machine's setup and the order of its move · every compute flag and what it does |
+| `scripts/aq_webui_app.ps1` · `scripts/make_webui_shortcut.ps1` | The web UI as a desktop app: starts `aq api` if needed and opens the UI in its own window · the Desktop shortcut that runs it |
 | `development/openssf_best_practices.md` | The OpenSSF Best Practices answers, ready for the owner to enter |
 | `experience/` · `audit/` · `monitoring/` · `notifications/` | Redis and Postgres pipeline · hash-chained audit log · FastAPI · Telegram |
 | `data_pipeline/` · `regime/` · `topology/` | Backfills · regime detection · topology overlay |

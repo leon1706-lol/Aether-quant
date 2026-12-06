@@ -115,6 +115,7 @@ def test_a_device_run_without_resident_data_equals_the_cpu_run(module, name, wor
 
 @pytest.mark.parametrize("module, name, world", TRAINERS)
 def test_asking_for_a_gpu_that_is_not_there_fails_before_reading_data(module, name, world, monkeypatch, tmp_path):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # a machine with a GPU would train
     code, folder = run(module, name, monkeypatch, tmp_path, ["--device", "cuda"], **world)
     assert code != 0 and not folder.exists()
 
@@ -199,6 +200,7 @@ def test_gating_default_cpu_bf16_cache_and_device(monkeypatch, tmp_path):
 
 
 def test_gating_asking_for_a_gpu_that_is_not_there_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # a machine with a GPU would train
     gating_world(monkeypatch, tmp_path)
     monkeypatch.setattr(sys, "argv", [*sys.argv, "--device", "cuda"])
     assert train_gating.main() == 1
@@ -237,6 +239,7 @@ def test_the_baseline_and_the_experts_stay_on_the_cpu_when_torch_sees_a_gpu(monk
 
 
 def test_the_baseline_asked_for_a_gpu_that_is_not_there_fails_with_one_line(monkeypatch, tmp_path, built):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # a machine with a GPU would train
     with pytest.raises(RuntimeError, match="--device cuda, but torch sees no CUDA device"):
         pipeline_run(monkeypatch, tmp_path, built, ["--device", "cuda"])
 

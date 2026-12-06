@@ -35,6 +35,7 @@ from monitoring.auth_io import auth_required, load_users, users_file
 from monitoring.evaluation_state import build_evaluation_state, build_generations_state
 from monitoring.neural_network_state import build_neural_network_state
 from monitoring.strategy_catalog import build_strategy_catalog
+from monitoring.topology_state import cached_offline_topology
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 # V6.6.5 (#344): AQ_DASHBOARD_ROOT points every read at another tree (the demo data in monitoring/demo, which the
@@ -46,6 +47,7 @@ VISUALIZATION_DIR = DATA_ROOT / "visualization"
 GRAFANA_DIR = VISUALIZATION_DIR / "grafana"
 ML_DIR = DATA_ROOT / "ml"
 WEBUI_DIST = Path(os.environ.get("AQ_WEBUI_DIST") or (ROOT_DIR / "webui" / "dist"))
+ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 app = FastAPI(title="Aether Quant Monitoring API")
 
@@ -268,7 +270,21 @@ def get_scene() -> dict:
 
 @app.get("/api/topology")
 def get_topology() -> dict:
-    return _read_json(VISUALIZATION_DIR / "topology_state.json")
+    # The target-weights book never builds a topology, so a run leaves topology_state.json as {} (or no file): then the topology of
+    # the universe's recent daily bars in data/ stands in (monitoring/topology_state.py), marked source=local_data.
+    try:
+        payload = _read_json(VISUALIZATION_DIR / "topology_state.json")
+    except HTTPException:
+        payload = None
+    if payload and payload.get("nodes"):
+        return payload
+    config = load_json_lenient(DATA_ROOT / "config.json") or {}
+    offline = cached_offline_topology(DATA_ROOT, config)
+    if offline:
+        return offline
+    if payload is None:
+        raise HTTPException(status_code=404, detail="topology_state.json not found")
+    return payload
 
 
 @app.get("/api/neural-network")
@@ -361,11 +377,15 @@ class SpaStaticFiles(StaticFiles):
         # not by returning a 404 response - catching is the only way to
         # intercept it.
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            if exc.status_code == 404 and not Path(path).suffix:
-                return await super().get_response("index.html", scope)
-            raise
+            if exc.status_code != 404 or Path(path).suffix:
+                raise
+            response = await super().get_response("index.html", scope)
+        # index.html names the hashed bundle, and with no Cache-Control a browser keeps it for ~10% of its age: a week-old build
+        # meant a day of the old UI in the desktop app window. It is revalidated every time; the hashed files never change.
+        response.headers["Cache-Control"] = ASSET_CACHE_CONTROL if Path(path).parts[:1] == ("assets",) else "no-cache"
+        return response
 
 
 # Mounted last on purpose: "/" is a catch-all, so any route registered

@@ -224,7 +224,7 @@ Never follow a repair with a local `aq train --dataset-only`: it refits the scal
 - **`release.yml`:** on `v*.*.*` tags:
   - `tag-tests` (visibility only)
   - `publish-pypi`, with attestations and a CycloneDX SBOM
-  - `publish-docker`, a matrix over `aether-quant` and `aether-quant-dashboard`, with SBOMs and build provenance
+  - `publish-docker`, a matrix over `aether-quant` and `aether-quant-dashboard`, with SBOMs and build provenance, pushed to `ghcr.io/leon1706-lol/` and, when the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with Read & Write) exist, to `docker.io/12leon/` too
   - `github-release`
 - **`codeql.yml`, `scorecard.yml`:** CodeQL (Python, TypeScript, Actions) and OpenSSF Scorecard, on main and weekly.
 - **`pages.yml`:** after CI succeeds on main, it publishes the MkDocs site, the coverage HTML and the shields endpoint behind the README's coverage badge to GitHub Pages.

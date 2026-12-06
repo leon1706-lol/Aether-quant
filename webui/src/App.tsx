@@ -1,7 +1,8 @@
 import { lazy, Suspense, useState } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { useRuntimeState } from './api/hooks'
 import { AppShell } from './components/layout/AppShell'
+import { RouteErrorBoundary } from './components/layout/RouteErrorBoundary'
 import { getAccount, setAccount } from './api/session'
 
 // V4.10 - route-level code-splitting. Overview/TopologyPage/NeuralNetworkPage
@@ -40,6 +41,7 @@ function RouteLoadingFallback() {
 function App() {
   const [account, setAccountState] = useState(getAccount())
   const { data: state, isError } = useRuntimeState(account)
+  const { pathname } = useLocation()
   const changeAccount = (next: string) => {
     setAccount(next)
     setAccountState(next)
@@ -47,19 +49,21 @@ function App() {
 
   return (
     <AppShell state={state} isError={isError} account={account} onAccountChange={changeAccount}>
-      <Suspense fallback={<RouteLoadingFallback />}>
-        <Routes>
-          <Route path="/" element={<Overview state={state} />} />
-          <Route path="/operations" element={<OperationsPage state={state} account={account} />} />
-          <Route path="/risk" element={<RiskPage state={state} />} />
-          <Route path="/options-strategy" element={<OptionsStrategyPage state={state} />} />
-          <Route path="/topology" element={<TopologyPage state={state} />} />
-          <Route path="/neural-network" element={<NeuralNetworkPage state={state} />} />
-          <Route path="/evaluation" element={<EvaluationPage state={state} />} />
-          <Route path="/readiness" element={<ReadinessPage />} />
-          <Route path="/tracing" element={<TracingPage />} />
-        </Routes>
-      </Suspense>
+      <RouteErrorBoundary key={pathname}>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            <Route path="/" element={<Overview state={state} />} />
+            <Route path="/operations" element={<OperationsPage state={state} account={account} />} />
+            <Route path="/risk" element={<RiskPage state={state} />} />
+            <Route path="/options-strategy" element={<OptionsStrategyPage state={state} />} />
+            <Route path="/topology" element={<TopologyPage state={state} />} />
+            <Route path="/neural-network" element={<NeuralNetworkPage state={state} />} />
+            <Route path="/evaluation" element={<EvaluationPage state={state} />} />
+            <Route path="/readiness" element={<ReadinessPage />} />
+            <Route path="/tracing" element={<TracingPage />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </AppShell>
   )
 }
