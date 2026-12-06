@@ -231,6 +231,9 @@ def test_the_profile_choices_of_every_entry_point_match_the_profiles(monkeypatch
 
 def test_the_baseline_and_the_experts_stay_on_the_cpu_when_torch_sees_a_gpu(monkeypatch, tmp_path, built):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    # Adam.step's graph-capture health check asks the accelerator for its stream when torch says CUDA is there, and that really
+    # initialises CUDA: it raised "no NVIDIA driver" on a GPU-less CI runner (and passed only on a machine with a real GPU)
+    monkeypatch.setattr(torch.optim.Optimizer, "_accelerator_graph_capture_health_check", lambda self: None, raising=False)
     devices = []
     real = train.apply_compute
     monkeypatch.setattr(train, "apply_compute", lambda opts: devices.append(real(opts)) or devices[-1])
