@@ -25,7 +25,7 @@ CACHE_DIR = ROOT / "ml" / "cache" / "datasets"
 
 def cache_key(path: Path | str, float32: bool = False) -> str:
     """Names a cache entry: the CSV's resolved path, and whether the frame was read as float32 (the two frames differ)."""
-    digest = hashlib.sha1(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:20]
+    digest = hashlib.sha1(str(Path(path).resolve()).encode("utf-8"), usedforsecurity=False).hexdigest()[:20]
     return f"{digest}_{'f32' if float32 else 'f64'}"
 
 

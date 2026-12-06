@@ -42,7 +42,7 @@ DEFAULT_BACKEND = ("fcntl", _lock_posix, _unlock_posix)
 
 def lock_path(key: str) -> Path:
     """The lock file for `key`, in the temp folder."""
-    return Path(tempfile.gettempdir()) / "aq-locks" / f"{hashlib.sha1(key.encode('utf-8')).hexdigest()[:24]}.lock"
+    return Path(tempfile.gettempdir()) / "aq-locks" / f"{hashlib.sha1(key.encode('utf-8'), usedforsecurity=False).hexdigest()[:24]}.lock"
 
 
 @contextmanager
