@@ -9,14 +9,14 @@
 # (the Docker image's own requirements file) now also lists it, so
 # retraining-worker's container has it too - kept here as well so a local
 # dev venv installed purely from this file still has it for `aq backtest`.
-lean>=1.0.233
+lean>=1.0.235
 
 # Dashboard / optional local exploration
 plotly>=5.17.0
 
 # Development
 pytest>=9.0.3
-black>=26.10.1
+black>=26.12.0
 
 # Parallel test execution (`aq test --parallel`, opt-in only - off by
 # default, since multiple workers each importing torch is a real OOM risk
@@ -27,7 +27,7 @@ pytest-xdist>=3.8.0
 fakeredis>=2.20.0
 
 # PostgreSQL driver for test imports — connection is mocked in tests (V2-14)
-psycopg[binary]>=3.3.8
+psycopg[binary]>=3.3.10
 
 # Yahoo Finance historical data backfill (V2-19.5) — dev/offline-script only,
 # never in requirements.txt/requirements-runtime.txt since it never runs
@@ -73,4 +73,4 @@ coverage>=7.10.0
 ruff==0.16.4
 
 # Property-based tests (V6.6.4): tests/test_v664_properties.py, derandomized so a failure reproduces on every host
-hypothesis>=6.100
+hypothesis>=6.170.33
