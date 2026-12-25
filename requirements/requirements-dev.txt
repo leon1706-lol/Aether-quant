@@ -9,7 +9,7 @@
 # (the Docker image's own requirements file) now also lists it, so
 # retraining-worker's container has it too - kept here as well so a local
 # dev venv installed purely from this file still has it for `aq backtest`.
-lean>=1.0.233
+lean>=1.0.237
 
 # Dashboard / optional local exploration
 plotly>=5.17.0
@@ -27,7 +27,7 @@ pytest-xdist>=3.8.0
 fakeredis>=2.20.0
 
 # PostgreSQL driver for test imports — connection is mocked in tests (V2-14)
-psycopg[binary]>=3.3.8
+psycopg[binary]>=3.3.10
 
 # Yahoo Finance historical data backfill (V2-19.5) — dev/offline-script only,
 # never in requirements.txt/requirements-runtime.txt since it never runs
